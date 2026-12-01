@@ -7,14 +7,15 @@
 <meta name="theme-color" content="#0b2a3c">
 <title>ILCA Coach</title>
 <style>
-/* Layout: one column, phone-first; big targets for wet hands; high contrast for bright sun. */
+/* Layout: phone-first. Coaching screen = big camera view (fills the screen when the phone is sideways)
+   with the tip on top of the video; big targets for wet hands; high contrast for bright sun. */
 :root {
   --water: #0b2a3c;     /* deep water navy: text and dark panels */
-  --paper: #ffffff;     /* page */
+  --paper: #ffffff;
   --mist: #e8eef2;      /* soft panels */
   --mark: #ff5a1f;      /* racing-mark orange: main action */
-  --good: #12805c;      /* good form */
-  --bad: #c62828;       /* mistake */
+  --good: #12805c;
+  --bad: #c62828;
   --muted: #4c6272;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   color-scheme: light;
@@ -25,267 +26,418 @@ html, body { height: 100%; }
 body {
   margin: 0; background: var(--paper); color: var(--water); font-family: var(--font);
   -webkit-text-size-adjust: 100%;
-  padding: env(safe-area-inset-top, 0px) max(16px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(16px, env(safe-area-inset-left, 0px));
+  padding: env(safe-area-inset-top, 0px) max(12px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(12px, env(safe-area-inset-left, 0px));
 }
-main { max-width: 560px; margin: 0 auto; padding-block: 16px 32px; display: flex; flex-direction: column; gap: 16px; }
-h1 { font-size: 2rem; margin: 0; letter-spacing: -0.02em; }
-h2 { font-size: 1.05rem; margin: 0; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+main { max-width: 620px; margin: 0 auto; padding-block: 14px 28px; display: flex; flex-direction: column; gap: 14px; }
+h1 { font-size: 1.9rem; margin: 0; letter-spacing: -0.02em; }
+h2 { font-size: 0.95rem; margin: 0; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 p { margin: 0; line-height: 1.45; }
-.lede { font-size: 1.05rem; }
 .group { display: flex; flex-direction: column; gap: 8px; }
-.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; }
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 8px; }
 button {
   font: inherit; font-weight: 700; font-size: 1.05rem; border-radius: 14px; border: 2px solid var(--water);
-  background: var(--paper); color: var(--water); padding: 14px 10px; min-height: 56px; cursor: pointer;
+  background: var(--paper); color: var(--water); padding: 12px 10px; min-height: 52px; cursor: pointer;
 }
 button[aria-pressed="true"] { background: var(--water); color: var(--paper); }
 button:focus-visible { outline: 3px solid var(--mark); outline-offset: 2px; }
-.go { background: var(--mark); border-color: var(--mark); color: #fff; font-size: 1.4rem; min-height: 72px; }
-.stop { background: var(--water); color: var(--paper); }
-.note { background: var(--mist); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 6px; font-size: 0.95rem; }
-.note b { color: var(--water); }
+button:disabled { opacity: .6; }
+.go { background: var(--mark); border-color: var(--mark); color: #fff; font-size: 1.35rem; min-height: 68px; }
+.link { border: none; background: none; min-height: 0; padding: 4px 0; font-weight: 600; font-size: .95rem; text-decoration: underline; text-align: left; color: var(--muted); }
+.note { background: var(--mist); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 6px; font-size: 0.93rem; }
 .error { color: var(--bad); font-weight: 700; }
-#status { font-weight: 600; color: var(--muted); min-height: 1.4em; }
+.small { font-size: .88rem; color: var(--muted); }
+#status { font-weight: 600; color: var(--muted); min-height: 1.3em; }
 
-/* coaching screen */
-.stage { position: relative; width: 100%; aspect-ratio: 4 / 3; background: var(--water); border-radius: 14px; overflow: hidden; max-width: 100%; }
-.stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* filming choice: the coach option is the big main one */
+.hero-choice { text-align: left; padding: 16px; border-radius: 16px; display: flex; flex-direction: column; gap: 4px; }
+.hero-choice .t { font-size: 1.25rem; }
+.hero-choice .d { font-weight: 500; font-size: .92rem; opacity: .85; }
+
+/* forecast card */
+.forecast { background: var(--water); color: var(--paper); border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.forecast .big { font-size: 1.7rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.forecast .small { color: #c9d7e0; }
+
+/* ---------- coaching screen ---------- */
+#coach { max-width: none; padding-block: 8px; gap: 10px; min-height: 100%; }
+.stage { position: relative; width: 100%; height: 62vh; min-height: 240px; background: #06141d; border-radius: 14px; overflow: hidden; }
+.stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .mirror { transform: scaleX(-1); }
-#tip { font-size: 2.1rem; font-weight: 800; line-height: 1.1; min-height: 2.3em; text-wrap: balance; }
-.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.stat { background: var(--mist); border-radius: 12px; padding: 10px 12px; min-width: 0; }
-.stat .k { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-.stat .v { font-size: 1.35rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+#tip {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 14px 12px;
+  background: linear-gradient(transparent, rgba(6, 20, 29, .88) 35%);
+  color: #fff; font-size: 1.9rem; font-weight: 800; line-height: 1.12; text-wrap: balance;
+}
+#tip.bad { color: #ffd0c4; } #tip.good { color: #b9f6dc; }
+.panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.stat { background: var(--mist); border-radius: 12px; padding: 8px 10px; min-width: 0; }
+.stat .k { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.stat .v { font-size: 1.2rem; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .v.good { color: var(--good); } .v.bad { color: var(--bad); }
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
 .row > button { flex: 1 1 120px; }
+.chips button { min-height: 44px; font-size: .95rem; padding: 8px; }
+/* phone held sideways: video on the left filling the height, controls on the right */
+@media (orientation: landscape) and (max-height: 560px) {
+  #coach { display: grid; grid-template-columns: minmax(0, 1fr) 290px; align-items: start; gap: 10px; padding-block: 6px; }
+  .stage { height: calc(100vh - 12px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); min-height: 0; }
+  #tip { font-size: 1.6rem; }
+  .panel { max-height: calc(100vh - 12px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); overflow-y: auto; gap: 8px; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+  .stat { padding: 5px 8px; }
+  .stat .v { font-size: 1.05rem; }
+  .chips { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+  .chips button { font-size: .8rem; padding: 4px 2px; min-height: 38px; }
+  .panel .row button { min-height: 44px; font-size: .95rem; }
+  #waterHelp { display: none; }
+}
 
-/* summary */
-.big { font-size: 3rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+/* ---------- results ---------- */
+.score { font-size: 3rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 pre { white-space: pre-wrap; background: var(--mist); border-radius: 12px; padding: 12px; font-size: 0.85rem; margin: 0; overflow-x: auto; }
 @media (prefers-reduced-motion: no-preference) { button { transition: transform .08s; } button:active { transform: scale(0.98); } }
 </style>
 </head>
 <body>
 
-<!-- ============ SETUP ============ -->
+<!-- ======================= SETUP ======================= -->
 <main id="setup">
   <h1>ILCA Coach</h1>
-  <p class="lede">Your AI sailing coach. It watches how you hike and tells you what to fix, out loud, while you sail.</p>
+  <p>Your AI sailing coach. It watches how you sail and says what to fix, out loud.</p>
 
-  <div class="group">
-    <h2>Who is filming?</h2>
-    <div class="choices" id="modeChoices">
-      <button id="modeCoach" data-mode="coach" aria-pressed="true">Coach, from the coach boat</button>
-      <button id="modeBoat" data-mode="boat" aria-pressed="false">Me, phone on my boat</button>
-    </div>
-    <p id="modeNote" style="font-size:.9rem;color:var(--muted)"></p>
+  <div class="forecast" id="forecast">
+    <div class="small">Today's wind in Abu Dhabi</div>
+    <div class="big" id="fNow">Checking the forecast...</div>
+    <div class="small" id="fMore"></div>
   </div>
 
   <div class="group">
-    <h2>Camera</h2>
-    <div class="choices" id="camChoices">
-      <button id="camBack" data-cam="environment" aria-pressed="true">Back camera</button>
-      <button id="camFront" data-cam="user" aria-pressed="false">Front (selfie)</button>
-    </div>
+    <h2>Who is filming?</h2>
+    <button class="hero-choice" id="modeCoach" data-mode="coach" aria-pressed="true">
+      <span class="t">Coach, from the coach boat</span>
+      <span class="d">Film the sailor from any side. The phone speaks the tips.</span>
+    </button>
+    <button class="link" id="modeBoat" data-mode="boat">Or: phone on my own boat</button>
+    <p class="small" id="modeNote" hidden>Phone on your boat: mount it upright behind you, back camera forward. It also measures how much your boat heels.</p>
   </div>
 
   <div class="group">
     <h2>Wind</h2>
     <div class="choices" id="windChoices">
-      <button id="windAuto" data-wind="auto" aria-pressed="true">Auto</button>
-      <button id="windLight" data-wind="light" aria-pressed="false">Light</button>
-      <button id="windMedium" data-wind="medium" aria-pressed="false">Medium</button>
-      <button id="windStrong" data-wind="strong" aria-pressed="false">Strong</button>
+      <button data-wind="auto" aria-pressed="true">Auto</button>
+      <button data-wind="light" aria-pressed="false">Light</button>
+      <button data-wind="medium" aria-pressed="false">Medium</button>
+      <button data-wind="strong" aria-pressed="false">Strong</button>
     </div>
-    <p id="windNote" style="font-size:.9rem;color:var(--muted)">Auto checks the live wind in Abu Dhabi: under 8 knots light, 8 to 12 medium, over 12 strong.</p>
+    <p class="small">Auto uses today's forecast, then the water once you tap "Check the water". Under 8 knots light, 8 to 12 medium, over 12 strong.</p>
+  </div>
+
+  <div class="group">
+    <h2>Camera</h2>
+    <div class="choices" id="camChoices">
+      <button data-cam="environment" aria-pressed="true">Back camera</button>
+      <button data-cam="user" aria-pressed="false">Front (selfie)</button>
+    </div>
   </div>
 
   <button class="go" id="startBtn">Start coaching</button>
   <p id="status" role="status"></p>
 
-  <div class="note" id="tipsCoach">
+  <div class="note">
     <b>For the coach</b>
-    <p>1. Film the sailor side-on from 10 to 15 metres, with their whole body big in the picture. Hold the phone sideways.</p>
-    <p>2. Turn the volume up. The phone says the tips out loud, so you can pass them on.</p>
-    <p>3. To keep a video with the voice, start iPhone Screen Recording from Control Centre before you tap Start.</p>
-    <p>4. For training only. During a race, outside help is against the rules.</p>
-  </div>
-  <div class="note" id="tipsBoat" hidden>
-    <b>Phone on your boat</b>
-    <p>1. Put the phone in a waterproof pouch and tie it to the boat.</p>
-    <p>2. Mount it upright behind you, back camera facing forward, so it sees your whole body.</p>
-    <p>3. Turn the volume up, or connect Bluetooth headphones. Keep the screen on.</p>
+    <p>1. Hold the phone sideways and keep it level. Stay 10 to 15 metres away with the sailor big in the picture. Any side works.</p>
+    <p>2. Filming from behind or in front of the boat lets the app also measure how much the boat heels. That decides how hard to hike.</p>
+    <p>3. Turn the volume up. To keep a video with the voice, start iPhone Screen Recording from Control Centre first.</p>
     <p>4. For training only. During a race, outside help is against the rules.</p>
   </div>
 </main>
 
-<!-- ============ COACHING ============ -->
+<!-- ======================= COACHING ======================= -->
 <main id="coach" hidden>
   <div class="stage" id="stage">
     <video id="video" playsinline muted autoplay></video>
     <canvas id="overlay"></canvas>
+    <div id="tip" aria-live="polite">Getting ready...</div>
   </div>
-  <div id="tip" aria-live="polite">Getting ready...</div>
-  <div class="stats">
-    <div class="stat"><div class="k">Hiking angle</div><div class="v" id="sHike">–</div></div>
-    <div class="stat"><div class="k">Target</div><div class="v" id="sTarget">–</div></div>
-    <div class="stat"><div class="k">Good form</div><div class="v" id="sScore">0%</div></div>
-    <div class="stat"><div class="k">Hike hold (best)</div><div class="v" id="sHold">0s</div></div>
-    <div class="stat"><div class="k">Wind</div><div class="v" id="sWind">–</div></div>
-    <div class="stat" id="heelStat"><div class="k">Boat heel</div><div class="v" id="sHeel">–</div></div>
+  <div class="panel">
+    <div class="stats">
+      <div class="stat"><div class="k">Hiking angle</div><div class="v" id="sHike">–</div></div>
+      <div class="stat"><div class="k" id="kHeel">Target</div><div class="v" id="sHeel">–</div></div>
+      <div class="stat"><div class="k">Good form</div><div class="v" id="sScore">0%</div></div>
+      <div class="stat"><div class="k">Hike hold</div><div class="v" id="sHold">0s</div></div>
+      <div class="stat"><div class="k">Wind</div><div class="v" id="sWind">–</div></div>
+      <div class="stat"><div class="k">Water</div><div class="v" id="sWater">–</div></div>
+    </div>
+    <div class="choices chips" id="windChoices2">
+      <button data-wind="auto" aria-pressed="false">Auto</button>
+      <button data-wind="light" aria-pressed="false">Light</button>
+      <button data-wind="medium" aria-pressed="false">Medium</button>
+      <button data-wind="strong" aria-pressed="false">Strong</button>
+    </div>
+    <div class="row">
+      <button id="waterBtn">Check the water</button>
+      <button id="stopBtn" style="background:var(--water);color:var(--paper)">Stop</button>
+    </div>
+    <p class="small" id="waterHelp">Check the water: point the camera at open water upwind for 4 seconds. Whitecaps show how strong the wind is.</p>
   </div>
-  <div class="choices" id="windChoices2">
-    <button data-wind="auto" aria-pressed="false">Auto</button>
-    <button data-wind="light" aria-pressed="false">Light</button>
-    <button data-wind="medium" aria-pressed="false">Medium</button>
-    <button data-wind="strong" aria-pressed="false">Strong</button>
-  </div>
-  <div class="row">
-    <button id="zeroBtn">Boat is flat: reset heel</button>
-    <button class="stop" id="stopBtn">Stop and see results</button>
-  </div>
-  <p id="aiNote" style="font-size:.85rem;color:var(--muted)"></p>
 </main>
 
-<!-- ============ RESULTS ============ -->
+<!-- ======================= RESULTS ======================= -->
 <main id="summary" hidden>
   <h1>Session results</h1>
-  <div><div class="big" id="rScore">0%</div><p>of your time in the boat had good form</p></div>
+  <div><div class="score" id="rScore">0%</div><p>of your time in the boat had good form</p></div>
   <pre id="rText"></pre>
   <div class="row">
     <button id="copyBtn">Copy results</button>
     <button id="saveBtn">Save data (CSV)</button>
   </div>
-  <p id="copyStatus" role="status" style="color:var(--muted)"></p>
+  <p id="copyStatus" role="status" class="small"></p>
   <button class="go" id="againBtn">Coach me again</button>
 </main>
 
 <script type="module">
 // =====================================================================
-//  SETTINGS - the same research-based numbers as the Mac version
+//  SETTINGS (research-based, see RESEARCH_NOTES.md)
 // =====================================================================
 const MP_VERSION = "0.10.21";
 const MP_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
-// The "full" model: better than "lite" when the sailor is small in the picture (filmed from the coach boat)
 const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task";
+const SPOT = { name: "Abu Dhabi", lat: 24.47, lon: 54.32 };
 
-// Back angle from upright (degrees). Laser studies: <8 kn sit in, 8-12 upright hiking, >12 full hike.
+// Back angle from upright, in 3D. Laser studies: <8 kn sit in, 8-12 upright hiking, >12 full hike.
 const WIND_MODES = {
   light:  { minHike: null, maxHike: 15 },
   medium: { minHike: 25,   maxHike: null },
-  strong: { minHike: 55,   maxHike: null },
+  strong: { minHike: 45,   maxHike: null },
 };
 const LIGHT_WIND_BELOW = 8, STRONG_WIND_FROM = 12;
-const SPOT = { name: "Abu Dhabi", lat: 24.47, lon: 54.32 };
-const WIND_CHECK_MINUTES = 10;
-const MIN_KNEE_ANGLE = 125;        // experienced Laser sailors hike at about 136
+
+// The boat decides how hard to hike: keep it flat.
+const HEEL_HIKE_MORE = 8;      // boat heeling away from you more than this: hike harder
+const HEEL_COME_IN = 5;        // boat tipping towards you more than this: come in
+const FULL_HIKE = 50;          // already hiking this hard and still heeling: ease the sheet instead
+
+const MIN_KNEE_ANGLE = 125;    // experienced Laser sailors hike at about 136
 const HEAD_DOWN_ANGLE = 40, HEAD_DOWN_SECONDS = 4, BAD_FORM_SECONDS = 1.5;
 const ROCK_SWING_DEGREES = 8, ROCK_SWINGS = 5, ROCK_WINDOW_SECONDS = 3;
+const STILL_WINDOW_SECONDS = 2, STILL_RANGE_DEGREES = 12;   // light wind: move as little as possible
 const PRAISE_AFTER_SECONDS = 6, SAME_TIP_GAP = 8, PRAISE_GAP = 20;
-// Light wind: ILCA guides say sit still and move as little as possible.
-// Your body angle changing more than this within 2 seconds counts as too much movement.
-const STILL_WINDOW_SECONDS = 2, STILL_RANGE_DEGREES = 12;
-const DETECT_EVERY_MS = 66;        // about 15 checks a second (saves battery)
+const DETECT_EVERY_MS = 66;    // about 15 checks a second
+const SMOOTH = 0.35;           // smoothing of the angles (lower = smoother)
 
 const TIPS = {
-  rocking: "Careful, that looks like rocking. Rule 42.",
-  hike: "Hike harder!",
-  too_much: "Light wind. Come in off the side.",
-  still: "Light wind. Stay still and smooth.",
-  legs: "Straighten your legs.",
-  head: "Head up! Look for the gusts.",
+  rocking:   "Careful, that looks like rocking. Rule 42.",
+  heel_hike: "Boat's heeling. Hike harder!",
+  ease:      "You're fully hiked. Ease the sheet.",
+  hike:      "Hike harder!",
+  come_in:   "Boat's tipping towards you. Come in a bit.",
+  too_much:  "Light wind. Come in off the side.",
+  still:     "Light wind. Stay still and smooth.",
+  legs:      "Straighten your legs.",
+  head:      "Head up! Look for the gusts.",
   praise_strong: "Good hiking, hold it!",
-  praise_light: "Nice and still. Keep the boat flat.",
+  praise_light:  "Nice and still. Keep the boat flat.",
 };
-const PRIORITY = ["rocking", "hike", "too_much", "still", "legs", "head"];
+const PRIORITY = ["rocking", "heel_hike", "ease", "hike", "come_in", "too_much", "still", "legs", "head"];
+
+// Whitecaps on the water -> wind (Beaufort scale descriptions; the % limits are a first guess to tune with real footage)
+const WATER_LEVELS = [
+  { upTo: 0.2,      knots: 5,  text: "no whitecaps, under 7 knots" },
+  { upTo: 1.5,      knots: 9,  text: "a few whitecaps, about 7 to 10 knots" },
+  { upTo: 5,        knots: 13, text: "frequent whitecaps, about 11 to 16 knots" },
+  { upTo: Infinity, knots: 18, text: "many whitecaps, 17 knots or more" },
+];
 
 // =====================================================================
-//  Small helpers
+//  Helpers
 // =====================================================================
 const $ = (id) => document.getElementById(id);
 const deg = (r) => r * 180 / Math.PI;
+const rad = (d) => d * Math.PI / 180;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const store = {
   get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
 };
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const debug = (window.coachDebug = { spoken: [], errors: [] });
+function setStatus(text, isError = false) { $("status").textContent = text; $("status").className = isError ? "error" : ""; }
 
-function setStatus(text, isError = false) {
-  $("status").textContent = text;
-  $("status").className = isError ? "error" : "";
-}
+// 3D vectors
+const v3 = (p) => ({ x: p.x, y: p.y, z: p.z || 0 });
+const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 });
+const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+const len = (a) => Math.hypot(a.x, a.y, a.z);
+const scale = (a, k) => ({ x: a.x * k, y: a.y * k, z: a.z * k });
+const angleBetween = (a, b) => deg(Math.acos(clamp(dot(a, b) / ((len(a) * len(b)) || 1), -1, 1)));
 
 // =====================================================================
-//  Voice (the phone's built-in speech)
+//  Voice
 // =====================================================================
 const voice = {
   speak(text) {
     debug.spoken.push(text);
-    try {
-      const u = new SpeechSynthesisUtterance(text);
-      u.rate = 1.05; u.volume = 1; u.lang = "en-GB";
-      speechSynthesis.speak(u);
-    } catch (e) { /* no speech on this device: the tip is still on screen */ }
+    try { const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; u.volume = 1; u.lang = "en-GB"; speechSynthesis.speak(u); } catch {}
   },
   busy() { try { return speechSynthesis.speaking; } catch { return false; } },
 };
 
 // =====================================================================
-//  Measuring your body (MediaPipe gives 33 points)
+//  Which way is down? (the phone's motion sensor, so a tilted phone doesn't fool the angles)
 // =====================================================================
-const SIDES = {
-  left:  { ear: 7, sh: 11, hip: 23, knee: 25, ankle: 27 },
-  right: { ear: 8, sh: 12, hip: 24, knee: 26, ankle: 28 },
-};
+const motion = { down: { x: 0, y: 1 }, g: null, ok: false };
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity;
+  if (!a || a.x == null) return;
+  motion.g = motion.g ? { x: motion.g.x * 0.85 + a.x * 0.15, y: motion.g.y * 0.85 + a.y * 0.15 } : { x: a.x, y: a.y };
+  const n = Math.hypot(motion.g.x, motion.g.y);
+  if (n < 5) { motion.ok = false; motion.down = { x: 0, y: 1 }; return; }   // phone pointing up or down
+  const ang = rad((screen.orientation && screen.orientation.angle) || window.orientation || 0);
+  const sx = motion.g.x * Math.cos(ang) + motion.g.y * Math.sin(ang);
+  const sy = -motion.g.x * Math.sin(ang) + motion.g.y * Math.cos(ang);
+  let d = { x: sx / n, y: -sy / n };                    // picture coordinates: x right, y down
+  if (d.y < 0) d = { x: -d.x, y: -d.y };               // iPhones report the opposite sign: pick the one pointing down
+  if (Math.abs(deg(Math.atan2(d.x, d.y))) > 40) { motion.ok = false; motion.down = { x: 0, y: 1 }; return; }
+  motion.down = d; motion.ok = true;
+}
+async function startMotion() {
+  try {
+    if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+      if ((await DeviceMotionEvent.requestPermission()) !== "granted") return;
+    }
+    window.addEventListener("devicemotion", onMotion);
+  } catch {}
+}
+// how far the true "up" leans right in the picture (phone not held level)
+const phoneRoll = () => deg(Math.atan2(-motion.down.x, motion.down.y));
+
+// =====================================================================
+//  Measuring your body in 3D (works from the side, front or behind)
+// =====================================================================
 const SKELETON = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[0,7],[0,8]];
 const vis = (p) => (p && p.visibility != null ? p.visibility : 1);
 
-function angleAt(a, b, c) {
-  const ab = [a.x - b.x, a.y - b.y], cb = [c.x - b.x, c.y - b.y];
-  const size = Math.hypot(...ab) * Math.hypot(...cb);
-  if (!size) return 180;
-  return deg(Math.acos(Math.max(-1, Math.min(1, (ab[0] * cb[0] + ab[1] * cb[1]) / size))));
-}
+function measure(lm2d, w3d) {
+  if (!lm2d || !w3d) return null;
+  if (Math.min(vis(lm2d[11]) + vis(lm2d[12]), vis(lm2d[23]) + vis(lm2d[24])) < 0.9) return null;
+  const W = (i) => v3(w3d[i]);
+  const up = { x: -motion.down.x, y: -motion.down.y, z: 0 };
+  const down = scale(up, -1);
+  const sh = mid(W(11), W(12)), hip = mid(W(23), W(24));
+  const torso = sub(sh, hip);
+  if (len(torso) < 0.15) return null;
+  const m = { knee: null, headDown: null, inBoat: true };
 
-function measure(lm, w, h) {
-  const score = (s) => vis(lm[s.sh]) + vis(lm[s.hip]) + vis(lm[s.knee]) + vis(lm[s.ear]);
-  const side = score(SIDES.left) >= score(SIDES.right) ? SIDES.left : SIDES.right;
-  if (Math.min(vis(lm[side.sh]), vis(lm[side.hip])) < 0.5) return null;
-  const P = (i) => ({ x: lm[i].x * w, y: lm[i].y * h });
-  const sh = P(side.sh), hip = P(side.hip);
-  const torso = Math.hypot(sh.x - hip.x, sh.y - hip.y);
-  if (torso < 8) return null;
-
-  const m = { view: "behind", inBoat: true, knee: null, headDown: null };
-  const dx = sh.x - hip.x, up = hip.y - sh.y;
-  const lean = deg(Math.atan2(Math.abs(dx), up));
-  let out;
-
-  if (vis(lm[side.knee]) >= 0.5) {
-    const k = P(side.knee), tdx = k.x - hip.x, tdy = k.y - hip.y;
-    if (Math.abs(tdx) > 0.4 * torso) {
-      // Seen side-on: knees stick out sideways
-      m.view = "side";
-      m.inBoat = deg(Math.atan2(Math.abs(tdy), Math.abs(tdx))) < 55;
-      out = (dx > 0) !== (tdx > 0);                 // leaning away from your knees = hiking
-      if (vis(lm[side.ankle]) >= 0.5) m.knee = angleAt(hip, k, P(side.ankle));
-      if (Math.min(vis(lm[0]), vis(lm[side.ear])) >= 0.5) {
-        const ear = P(side.ear), nose = P(0);
-        m.headDown = deg(Math.atan2(nose.y - ear.y, Math.abs(nose.x - ear.x) + 1e-6));
-      }
-    } else if (tdy > 0.6 * torso) {
-      m.inBoat = false;                             // thighs pointing down: standing up
-    }
+  const lean = angleBetween(torso, up);                                  // 0 = sitting upright
+  const kneeVis = (vis(lm2d[25]) + vis(lm2d[26])) / 2;
+  const thigh = sub(mid(W(25), W(26)), hip);
+  let out = true;                                                        // hiking out unless we can tell otherwise
+  if (kneeVis > 0.3 && len(thigh) > 0.15) {
+    const flat = (v) => sub(v, scale(up, dot(v, up)));                   // remove the up/down part
+    const tf = flat(torso), hf = flat(thigh);
+    if (len(tf) > 0.05 && len(hf) > 0.05) out = dot(tf, hf) < 0;         // leaning away from your knees = hiking out
+    m.inBoat = angleBetween(thigh, down) > 40;                           // thighs pointing down = standing
+    const side = vis(lm2d[25]) + vis(lm2d[27]) >= vis(lm2d[26]) + vis(lm2d[28]) ? [23, 25, 27] : [24, 26, 28];
+    if (vis(lm2d[side[2]]) > 0.4) m.knee = angleBetween(sub(W(side[0]), W(side[1])), sub(W(side[2]), W(side[1])));
   }
-  if (out === undefined) {
-    // Seen from behind or in front: hiking out = shoulders further from the middle than hips
-    out = Math.abs(sh.x - w / 2) > Math.abs(hip.x - w / 2);
+  if (vis(lm2d[0]) > 0.5 && vis(lm2d[7]) + vis(lm2d[8]) > 1) {
+    const look = sub(W(0), mid(W(7), W(8)));
+    m.headDown = 90 - angleBetween(look, down);                          // nose pointing below level
   }
   m.hike = out ? lean : -lean;
+  // which way the camera sees the sailor: shoulders in line with the camera = from in front/behind the boat
+  const shoulders = sub(W(11), W(12));
+  m.alongBoat = Math.abs(shoulders.z) > Math.abs(shoulders.x);
   return m;
 }
 
+// =====================================================================
+//  Boat heel from the video: find the mast (the long straight line above the sailor)
+// =====================================================================
+const mastCanvas = document.createElement("canvas");
+const mctx = mastCanvas.getContext("2d", { willReadFrequently: true });
+
+function houghMast(img, box) {
+  // img: ImageData; box: search area {x0,y0,x1,y1} in img pixels. Returns the strongest near-vertical line.
+  const { width: W, height: H, data } = img;
+  const x0 = clamp(Math.round(box.x0), 1, W - 2), x1 = clamp(Math.round(box.x1), 1, W - 2);
+  const y0 = clamp(Math.round(box.y0), 1, H - 2), y1 = clamp(Math.round(box.y1), 1, H - 2);
+  if (x1 - x0 < 10 || y1 - y0 < 15) return null;
+  const gray = (x, y) => { const i = (y * W + x) * 4; return 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]; };
+  const ANG = []; for (let a = -35; a <= 35; a++) ANG.push(a);
+  const tans = ANG.map((a) => Math.tan(rad(a)));
+  const votes = new Float32Array(ANG.length * W);
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const gx = gray(x + 1, y - 1) + 2 * gray(x + 1, y) + gray(x + 1, y + 1) - gray(x - 1, y - 1) - 2 * gray(x - 1, y) - gray(x - 1, y + 1);
+      const gy = gray(x - 1, y + 1) + 2 * gray(x, y + 1) + gray(x + 1, y + 1) - gray(x - 1, y - 1) - 2 * gray(x, y - 1) - gray(x + 1, y - 1);
+      const mag = Math.hypot(gx, gy);
+      if (mag < 60 || Math.abs(gx) < 1.5 * Math.abs(gy)) continue;    // strong edge of a near-vertical line
+      // a line is x(y) = xb + (y1 - y) * tan(angle): xb is where it crosses the bottom row,
+      // and a positive angle means the top leans right
+      for (let k = 0; k < ANG.length; k++) {
+        const xb = Math.round(x - (y1 - y) * tans[k]);
+        if (xb >= 0 && xb < W) votes[k * W + xb] += 1;
+      }
+    }
+  }
+  let best = -1, bk = 0, bx = 0;
+  for (let k = 0; k < ANG.length; k++) for (let x = 0; x < W; x++) {
+    const v = votes[k * W + x] + 0.5 * ((votes[k * W + x - 1] || 0) + (votes[k * W + x + 1] || 0));
+    if (v > best) { best = v; bk = k; bx = x; }
+  }
+  const confident = best >= 0.45 * (y1 - y0);
+  // tiltRight: how many degrees the top of the line leans to the right
+  return { tiltRight: ANG[bk], xBottom: bx, yBottom: y1, yTop: y0, votes: best, confident };
+}
+
+function measureHeel(video, lm2d, m) {
+  // Needs the camera in front of or behind the boat (then the mast's lean is the heel)
+  if (!m || !m.alongBoat || !lm2d) return null;
+  const W = 240, k = W / video.videoWidth, H = Math.round(video.videoHeight * k);
+  if (!H) return null;
+  if (mastCanvas.width !== W || mastCanvas.height !== H) { mastCanvas.width = W; mastCanvas.height = H; }
+  mctx.drawImage(video, 0, 0, W, H);
+  const P = (i) => ({ x: lm2d[i].x * W, y: lm2d[i].y * H });
+  const sh = { x: (P(11).x + P(12).x) / 2, y: Math.min(P(11).y, P(12).y) };
+  const hip = { x: (P(23).x + P(24).x) / 2, y: (P(23).y + P(24).y) / 2 };
+  const T = Math.max(8, Math.hypot(sh.x - hip.x, sh.y - hip.y));
+  const box = { x0: hip.x - 3.5 * T, x1: hip.x + 3.5 * T, y0: 0, y1: sh.y - 0.3 * T };
+  const line = houghMast(mctx.getImageData(0, 0, W, H), box);
+  if (!line || !line.confident) return null;
+  const tilt = line.tiltRight - phoneRoll();                     // true lean of the mast
+  const sailorSide = Math.sign(hip.x - line.xBottom) || 1;       // +1 = sailor right of the mast
+  return {
+    leeward: -tilt * sailorSide,                                 // + = boat heeling away from the sailor
+    line: { ...line, scaleX: 1 / k },
+  };
+}
+
+// =====================================================================
+//  Water check: whitecaps -> wind strength
+// =====================================================================
+function whitecapPercent(img, y0) {
+  const { width: W, height: H, data } = img;
+  const vals = [];
+  for (let y = y0; y < H; y += 2) for (let x = 0; x < W; x += 2) { const i = (y * W + x) * 4; vals.push(Math.max(data[i], data[i + 1], data[i + 2])); }
+  vals.sort((a, b) => a - b);
+  const median = vals[vals.length >> 1] || 0, limit = Math.max(200, median + 50);
+  let white = 0, total = 0;
+  for (let y = y0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4, r = data[i], g = data[i + 1], b = data[i + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    total++;
+    if (mx > limit && (mx - mn) / (mx || 1) < 0.25) white++;
+  }
+  return total ? (100 * white) / total : 0;
+}
+const waterLevel = (pct) => WATER_LEVELS.find((l) => pct <= l.upTo);
+
+// =====================================================================
+//  The coach
+// =====================================================================
 function countSwings(values, swing) {
   if (!values.length) return 0;
   let swings = 0, dir = 0, extreme = values[0];
@@ -296,36 +448,40 @@ function countSwings(values, swing) {
   }
   return swings;
 }
-
 const modeForWind = (kn) => (kn < LIGHT_WIND_BELOW ? "light" : kn >= STRONG_WIND_FROM ? "strong" : "medium");
 
-// =====================================================================
-//  The coach: decides what to say and when
-// =====================================================================
 class Coach {
   constructor(wind) {
-    this.wind = wind; this.auto = false; this.knots = null;
+    this.wind = wind; this.auto = false; this.knots = null; this.windSource = "";
     this.since = {}; this.lastSaid = {}; this.goodSince = null; this.history = [];
     this.onScreen = ""; this.timeInBoat = 0; this.timeGood = 0; this.lastT = null;
     this.counts = Object.fromEntries(PRIORITY.map((t) => [t, 0]));
     this.holdSince = null; this.longestHold = 0;
   }
   say(text) { voice.speak(text); this.onScreen = text; }
-  setWind(wind, message) { this.wind = wind; this.since = {}; this.goodSince = null; this.say(message || `${wind[0].toUpperCase() + wind.slice(1)} wind mode.`); }
-  useKnots(kn) {
-    const first = this.knots == null; this.knots = kn;
+  setWind(wind, message) { this.wind = wind; this.since = {}; this.goodSince = null; this.say(message || `${cap(wind)} wind mode.`); }
+  useKnots(kn, source, description) {
+    const first = this.knots == null || this.windSource !== source;
+    this.knots = kn; this.windSource = source;
     const mode = modeForWind(kn);
-    if (first || mode !== this.wind) this.setWind(mode, `Wind at ${SPOT.name}: ${Math.round(kn)} knots. ${mode[0].toUpperCase() + mode.slice(1)} wind mode.`);
+    const msg = source === "water"
+      ? `Water check: ${description}. ${cap(mode)} wind mode.`
+      : `Forecast: ${Math.round(kn)} knots. ${cap(mode)} wind mode.`;
+    if (first || mode !== this.wind) this.setWind(mode, msg);
   }
-  problems(m, t) {
+  problems(m, t, heel) {
     const mode = WIND_MODES[this.wind], p = new Set();
     this.history.push([t, m.hike]);
     while (this.history.length && t - this.history[0][0] > ROCK_WINDOW_SECONDS) this.history.shift();
     if (countSwings(this.history.map((x) => x[1]), ROCK_SWING_DEGREES) >= ROCK_SWINGS) p.add("rocking");
-    if (mode.minHike != null) {
-      if (m.hike < mode.minHike) p.add("hike");
-      if (m.hike > 15 && m.knee != null && m.knee < MIN_KNEE_ANGLE) p.add("legs");
+    if (heel) {
+      // The boat decides: keep it flat
+      if (heel.leeward > HEEL_HIKE_MORE && this.wind !== "light") p.add(m.hike >= FULL_HIKE ? "ease" : "heel_hike");
+      if (heel.leeward < -HEEL_COME_IN) p.add("come_in");
+    } else if (mode.minHike != null && m.hike < mode.minHike) {
+      p.add("hike");                                    // can't see the heel: use the angle for this wind
     }
+    if (mode.minHike != null && m.hike > 15 && m.knee != null && m.knee < MIN_KNEE_ANGLE) p.add("legs");
     if (mode.maxHike != null && m.hike > mode.maxHike) p.add("too_much");
     if (this.wind === "light") {
       const recent = this.history.filter((x) => t - x[0] <= STILL_WINDOW_SECONDS).map((x) => x[1]);
@@ -334,13 +490,13 @@ class Coach {
     if (m.headDown != null && m.headDown > HEAD_DOWN_ANGLE) p.add("head");
     return p;
   }
-  update(m, t) {
+  update(m, t, heel) {
     const dt = this.lastT == null ? 0 : Math.min(t - this.lastT, 0.5);
     this.lastT = t;
     if (!m || !m.inBoat) { this.since = {}; this.history = []; this.goodSince = null; this.holdSince = null; return new Set(); }
-    const p = this.problems(m, t);
+    const p = this.problems(m, t, heel);
     this.timeInBoat += dt; if (!p.size) this.timeGood += dt;
-    if (WIND_MODES[this.wind].minHike != null && !p.size) {
+    if (WIND_MODES[this.wind].minHike != null && !p.size && m.hike > 15) {
       if (this.holdSince == null) this.holdSince = t;
       this.longestHold = Math.max(this.longestHold, t - this.holdSince);
     } else this.holdSince = null;
@@ -367,66 +523,57 @@ class Coach {
 }
 
 // =====================================================================
-//  Live wind (free weather data from open-meteo.com)
+//  Today's forecast (free data from open-meteo.com)
 // =====================================================================
-async function fetchKnots() {
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${SPOT.lat}&longitude=${SPOT.lon}&current=wind_speed_10m&wind_speed_unit=kn`;
+const COMPASS = ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
+let forecast = null;
+async function loadForecast() {
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${SPOT.lat}&longitude=${SPOT.lon}` +
+    `&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m&hourly=wind_speed_10m,wind_gusts_10m` +
+    `&forecast_days=1&timezone=auto&wind_speed_unit=kn`;
   const r = await fetch(url, { cache: "no-store" });
-  if (!r.ok) throw new Error("weather " + r.status);
-  return Number((await r.json()).current.wind_speed_10m);
+  if (!r.ok) throw new Error("forecast " + r.status);
+  const d = await r.json();
+  const c = d.current;
+  forecast = { knots: Number(c.wind_speed_10m), gusts: Number(c.wind_gusts_10m), dir: COMPASS[Math.round(c.wind_direction_10m / 22.5) % 16] };
+  const nowHour = (c.time || "").slice(0, 13);
+  let maxKn = -1, maxAt = "";
+  (d.hourly?.time || []).forEach((tm, i) => {
+    if (tm.slice(0, 13) >= nowHour && d.hourly.wind_speed_10m[i] > maxKn) { maxKn = d.hourly.wind_speed_10m[i]; maxAt = tm.slice(11, 16); }
+  });
+  forecast.maxKn = maxKn; forecast.maxAt = maxAt;
+  return forecast;
 }
-
-// =====================================================================
-//  Boat heel (the phone's motion sensor)
-// =====================================================================
-const heel = { g: null, zero: null, value: null };
-function onMotion(e) {
-  const a = e.accelerationIncludingGravity;
-  if (!a || a.x == null) return;
-  heel.g = heel.g ? { x: heel.g.x * 0.8 + a.x * 0.2, y: heel.g.y * 0.8 + a.y * 0.2 } : { x: a.x, y: a.y };
-  if (Math.hypot(heel.g.x, heel.g.y) < 4) { heel.value = null; return; }   // phone lying flat
-  const raw = deg(Math.atan2(heel.g.x, heel.g.y));
-  if (heel.zero == null) heel.zero = raw;
-  heel.value = ((raw - heel.zero + 540) % 360) - 180;
+function showForecast() {
+  if (!forecast) { $("fNow").textContent = "Forecast not available"; $("fMore").textContent = "Pick the wind yourself, or use Check the water."; return; }
+  $("fNow").textContent = `${Math.round(forecast.knots)} kn from the ${forecast.dir}`;
+  $("fMore").textContent = `Gusts ${Math.round(forecast.gusts)} kn · ${cap(modeForWind(forecast.knots))} wind` +
+    (forecast.maxKn >= 0 ? ` · Strongest today ${Math.round(forecast.maxKn)} kn at ${forecast.maxAt}` : "");
 }
-async function startMotion() {
-  try {
-    if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
-      if ((await DeviceMotionEvent.requestPermission()) !== "granted") return;
-    }
-    window.addEventListener("devicemotion", onMotion);
-  } catch { /* no motion sensor: heel just shows a dash */ }
-}
+loadForecast().then(showForecast).catch(() => { forecast = null; showForecast(); });
 
 // =====================================================================
 //  App
 // =====================================================================
-let filming = store.get("coach.mode", "coach");      // "coach" = from the coach boat, "boat" = phone on my boat
+let filming = store.get("coach.mode", "coach");
 let camera = store.get("coach.camera", "environment");
 let windChoice = "auto";
 let landmarker = null, stream = null, running = false, coach = null, wakeLock = null;
-let startTime = 0, lastDetect = 0, lastVideoTime = -1, samples = [], lastSample = -1, tipShownAt = 0, windTimer = null;
+let startTime = 0, lastDetect = 0, lastVideoTime = -1, samples = [], lastSample = -1, tipShownAt = 0;
+let smooth = null, heelNow = null, heelSince = 0, lastMastCheck = 0, waterCheck = null;
 
 function pressOne(groupId, attr, value) {
   for (const b of $(groupId).querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset[attr] === value));
 }
 function showMode() {
-  pressOne("modeChoices", "mode", filming);
-  const coachMode = filming === "coach";
-  $("tipsCoach").hidden = !coachMode; $("tipsBoat").hidden = coachMode;
-  $("heelStat").hidden = coachMode; $("zeroBtn").hidden = coachMode;
-  $("modeNote").textContent = coachMode
-    ? "The coach films you side-on and the phone speaks the tips."
-    : "The phone rides on your boat, watches you and measures how much the boat heels.";
+  $("modeCoach").setAttribute("aria-pressed", String(filming === "coach"));
+  $("modeBoat").textContent = filming === "boat" ? "Phone on my own boat (selected)" : "Or: phone on my own boat";
+  $("modeNote").hidden = filming !== "boat";
 }
 showMode();
-$("modeChoices").addEventListener("click", (e) => {
-  const b = e.target.closest("button"); if (!b) return;
-  filming = b.dataset.mode; store.set("coach.mode", filming);
-  camera = "environment"; store.set("coach.camera", camera); pressOne("camChoices", "cam", camera);
-  showMode();
-});
 pressOne("camChoices", "cam", camera);
+$("modeCoach").addEventListener("click", () => { filming = "coach"; store.set("coach.mode", filming); showMode(); });
+$("modeBoat").addEventListener("click", () => { filming = "boat"; store.set("coach.mode", filming); showMode(); });
 $("camChoices").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
   camera = b.dataset.cam; store.set("coach.camera", camera); pressOne("camChoices", "cam", camera);
@@ -443,13 +590,10 @@ $("windChoices2").addEventListener("click", (e) => {
 function applyWindChoice(choice) {
   windChoice = choice;
   pressOne("windChoices2", "wind", choice);
-  clearInterval(windTimer); windTimer = null;
   if (choice === "auto") {
-    coach.auto = true; coach.knots = null;
-    const check = () => fetchKnots().then((kn) => coach.auto && coach.useKnots(kn)).catch(() => {
-      if (coach.knots == null) coach.say("No live wind. Medium wind mode.");
-    });
-    check(); windTimer = setInterval(check, WIND_CHECK_MINUTES * 60000);
+    coach.auto = true; coach.knots = null; coach.windSource = "";
+    const go = () => (forecast ? coach.useKnots(forecast.knots, "forecast") : coach.say("No forecast. Medium wind mode. Tap Check the water."));
+    if (forecast) go(); else loadForecast().then(go).catch(go);
   } else {
     coach.auto = false; coach.setWind(choice);
   }
@@ -457,7 +601,7 @@ function applyWindChoice(choice) {
 
 async function loadAI() {
   if (landmarker) return landmarker;
-  setStatus("Loading the AI (about 15 MB, first time only)...");
+  setStatus("Loading the AI (about 20 MB, first time only)...");
   const { PoseLandmarker, FilesetResolver } = await import(`${MP_URL}/vision_bundle.mjs`);
   const files = await FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
   for (const delegate of ["GPU", "CPU"]) {
@@ -474,7 +618,7 @@ async function loadAI() {
 
 async function startCamera() {
   stream = await navigator.mediaDevices.getUserMedia({
-    audio: false, video: { facingMode: { ideal: camera }, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false, video: { facingMode: { ideal: camera }, width: { ideal: 1280 }, height: { ideal: 720 } },
   });
   const video = $("video");
   video.srcObject = stream;
@@ -483,10 +627,7 @@ async function startCamera() {
   video.classList.toggle("mirror", mirror);
   $("overlay").classList.toggle("mirror", mirror);
 }
-
-async function keepScreenOn() {
-  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch { /* not supported: keep tapping the screen */ }
-}
+async function keepScreenOn() { try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {} }
 document.addEventListener("visibilitychange", async () => {
   if (document.visibilityState !== "visible" || !running) return;
   keepScreenOn();
@@ -496,122 +637,193 @@ document.addEventListener("visibilitychange", async () => {
 
 $("startBtn").addEventListener("click", async () => {
   $("startBtn").disabled = true;
-  voice.speak("Coach starting.");                 // unlocks speech on iPhone (must happen on a tap)
-  if (filming === "boat") await startMotion();    // asks for motion permission on iPhone
+  voice.speak("Coach starting.");            // unlocks speech on iPhone (must happen on a tap)
+  await startMotion();                        // phone tilt (keeps the angles right) + boat heel
   try {
     await loadAI();
     setStatus("Starting the camera...");
     await startCamera();
   } catch (e) {
     debug.errors.push(String(e));
-    const msg = e && e.name === "NotAllowedError"
+    setStatus(e && e.name === "NotAllowedError"
       ? "Camera blocked. Allow camera access for this website in Settings, then try again."
-      : "Could not start: " + (e && e.message ? e.message : e) + ". Check your internet and try again.";
-    setStatus(msg, true);
+      : "Could not start: " + (e && e.message ? e.message : e) + ". Check your internet and try again.", true);
     $("startBtn").disabled = false;
     return;
   }
   setStatus("");
   coach = new Coach("medium");
-  heel.zero = null;
-  samples = []; lastSample = -1; lastVideoTime = -1;
+  samples = []; lastSample = -1; lastVideoTime = -1; smooth = null; heelNow = null; waterCheck = null; boatZero = null;
+  $("sWater").textContent = "–";
   startTime = performance.now();
   running = true;
   $("setup").hidden = true; $("coach").hidden = false; $("summary").hidden = true;
+  window.scrollTo(0, 0);
   applyWindChoice(windChoice);
   keepScreenOn();
   requestAnimationFrame(loop);
   $("startBtn").disabled = false;
 });
 
-$("zeroBtn").addEventListener("click", () => { heel.zero = null; });
+// ---- water check ----
+$("waterBtn").addEventListener("click", () => {
+  if (!coach || waterCheck) return;
+  waterCheck = { until: performance.now() + 4000, readings: [] };
+  $("waterBtn").disabled = true; $("waterBtn").textContent = "Checking...";
+  coach.say("Checking the water. Point at open water.");
+});
+function stepWaterCheck(video, now) {
+  const W = 200, k = W / video.videoWidth, H = Math.round(video.videoHeight * k);
+  if (mastCanvas.width !== W || mastCanvas.height !== H) { mastCanvas.width = W; mastCanvas.height = H; }
+  mctx.drawImage(video, 0, 0, W, H);
+  waterCheck.readings.push(whitecapPercent(mctx.getImageData(0, 0, W, H), Math.round(H * 0.4)));
+  if (now < waterCheck.until) return;
+  const pct = waterCheck.readings.reduce((a, b) => a + b, 0) / waterCheck.readings.length;
+  const level = waterLevel(pct);
+  debug.water = { pct, level };
+  $("sWater").textContent = `~${level.knots} kn`;
+  $("waterBtn").disabled = false; $("waterBtn").textContent = "Check the water";
+  waterCheck = null;
+  if (coach.auto) coach.useKnots(level.knots, "water", level.text);
+  else coach.say(`Water check: ${level.text}.`);
+}
 
 function loop() {
   if (!running) return;
   const video = $("video"), now = performance.now();
   if (video.readyState >= 2 && now - lastDetect >= DETECT_EVERY_MS && video.currentTime !== lastVideoTime) {
     lastDetect = now; lastVideoTime = video.currentTime;
-    let lm = null;
-    try { lm = landmarker.detectForVideo(video, now).landmarks?.[0] || null; } catch (e) { debug.errors.push(String(e)); }
-    const w = video.videoWidth, h = video.videoHeight, t = (now - startTime) / 1000;
-    const m = lm ? measure(lm, w, h) : null;
+    const t = (now - startTime) / 1000;
+    if (waterCheck) { stepWaterCheck(video, now); draw(null, null, new Set(), t); requestAnimationFrame(loop); return; }
+    let res = null;
+    try { res = landmarker.detectForVideo(video, now); } catch (e) { debug.errors.push(String(e)); }
+    const lm = res?.landmarks?.[0] || null, w3 = res?.worldLandmarks?.[0] || null;
+    const raw = measure(lm, w3);
+    // smooth the angles so one wobbly frame doesn't trigger a tip
+    let m = raw;
+    if (raw) {
+      smooth = smooth && Math.sign(smooth.hike) === Math.sign(raw.hike) ? smooth : { ...raw };
+      for (const key of ["hike", "knee", "headDown"]) {
+        if (raw[key] == null) smooth[key] = null;
+        else smooth[key] = smooth[key] == null ? raw[key] : smooth[key] + SMOOTH * (raw[key] - smooth[key]);
+      }
+      m = { ...raw, hike: smooth.hike, knee: smooth.knee, headDown: smooth.headDown };
+    } else smooth = null;
+    // boat heel: from the phone's own sensor when it's on the boat, otherwise from the mast in the video
+    if (filming === "boat") {
+      heelNow = boatSensorHeel(lm);
+    } else if (now - lastMastCheck > 250) {
+      lastMastCheck = now;
+      const h = measureHeel(video, lm, m);
+      if (h) { heelNow = heelNow ? { ...h, leeward: heelNow.leeward + 0.4 * (h.leeward - heelNow.leeward) } : h; heelSince = now; }
+      else if (now - heelSince > 1500) heelNow = null;
+    }
     const before = coach.onScreen;
-    const p = coach.update(m, t);
+    const p = coach.update(m, t, heelNow);
     if (coach.onScreen !== before) tipShownAt = t;
     if (m && m.inBoat && t - lastSample >= 0.2) {
-      samples.push([t.toFixed(1), coach.wind, coach.knots ?? "", Math.round(m.hike), m.knee == null ? "" : Math.round(m.knee),
-        heel.value == null ? "" : Math.round(heel.value), p.size ? 0 : 1, m.view]);
+      samples.push([t.toFixed(1), coach.wind, coach.knots == null ? "" : Math.round(coach.knots), Math.round(m.hike),
+        m.knee == null ? "" : Math.round(m.knee), heelNow ? Math.round(heelNow.leeward) : "", p.size ? 0 : 1]);
       lastSample = t;
     }
-    draw(lm, m, p, w, h, t);
+    draw(lm, m, p, t);
   }
   requestAnimationFrame(loop);
 }
 
-function draw(lm, m, p, w, h, t) {
-  const c = $("overlay"), ctx = c.getContext("2d");
+// phone on the sailor's own boat: the phone rolls with the boat, so its tilt is the heel
+// (zeroed at the start, when the boat is flat)
+let boatZero = null;
+function boatSensorHeel(lm) {
+  if (!motion.ok || !lm) return null;
+  const roll = phoneRoll();
+  if (boatZero == null) boatZero = roll;
+  const sailorSide = Math.sign((lm[23].x + lm[24].x) / 2 - 0.5) || 1;   // +1 = sailor on the right of the picture
+  return { leeward: (roll - boatZero) * sailorSide, sensor: true };
+}
+
+function draw(lm, m, p, t) {
+  const video = $("video"), c = $("overlay"), ctx = c.getContext("2d");
+  const w = video.videoWidth, h = video.videoHeight;
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
   ctx.clearRect(0, 0, w, h);
   if (lm) {
-    ctx.lineWidth = Math.max(3, w / 150); ctx.lineCap = "round";
+    ctx.lineWidth = Math.max(3, w / 220); ctx.lineCap = "round";
     ctx.strokeStyle = p.size ? "#ff3b3b" : "#2ee59d";
     for (const [a, b] of SKELETON) {
       if (vis(lm[a]) < 0.3 || vis(lm[b]) < 0.3) continue;
       ctx.beginPath(); ctx.moveTo(lm[a].x * w, lm[a].y * h); ctx.lineTo(lm[b].x * w, lm[b].y * h); ctx.stroke();
     }
   }
-  const mode = WIND_MODES[coach.wind];
-  let tip;
-  if (!m) tip = "Can't see you. Make sure your whole body is in the picture.";
+  if (heelNow && heelNow.line) {                       // show the mast the app found
+    const L = heelNow.line, s = L.scaleX, tn = Math.tan(rad(L.tiltRight));
+    ctx.strokeStyle = "#4db8ff"; ctx.lineWidth = Math.max(2, w / 300); ctx.setLineDash([12, 8]);
+    ctx.beginPath(); ctx.moveTo(L.xBottom * s, L.yBottom * s);
+    ctx.lineTo((L.xBottom + (L.yBottom - L.yTop) * tn) * s, L.yTop * s); ctx.stroke(); ctx.setLineDash([]);
+  }
+  const tipEl = $("tip");
+  let tip, cls = "";
+  if (waterCheck) tip = "Checking the water...";
+  else if (!m) tip = "Can't see the sailor. Get the whole body in the picture.";
   else if (!m.inBoat) tip = "Sit down in the boat to start.";
-  else tip = t - tipShownAt < 4 && coach.onScreen ? coach.onScreen : (p.size ? "Keep working on it" : "Looking good");
-  $("tip").textContent = tip;
-  const hikeEl = $("sHike");
+  else if (t - tipShownAt < 4 && coach.onScreen) { tip = coach.onScreen; cls = p.size ? "bad" : "good"; }
+  else { tip = p.size ? "Keep working on it" : "Looking good"; cls = p.size ? "bad" : "good"; }
+  tipEl.textContent = tip; tipEl.className = cls;
+  const hikeEl = $("sHike"), mode = WIND_MODES[coach.wind];
   if (m && m.inBoat) {
-    hikeEl.textContent = Math.round(m.hike) + "°";
-    hikeEl.className = "v " + (p.has("hike") || p.has("too_much") ? "bad" : "good");
+    hikeEl.textContent = `${Math.round(m.hike)}°`;
+    hikeEl.className = "v " + (p.has("hike") || p.has("heel_hike") || p.has("too_much") ? "bad" : "good");
   } else { hikeEl.textContent = "–"; hikeEl.className = "v"; }
-  $("sTarget").textContent = mode.minHike != null ? `${mode.minHike}°+` : `under ${mode.maxHike}°`;
+  const heelEl = $("sHeel");
+  $("kHeel").textContent = heelNow ? "Boat heel" : "Target";
+  if (heelNow) {
+    const hv = Math.round(heelNow.leeward);
+    heelEl.textContent = hv === 0 ? "flat" : `${Math.abs(hv)}° ${hv > 0 ? "away" : "to you"}`;
+    heelEl.className = "v " + (hv > HEEL_HIKE_MORE || hv < -HEEL_COME_IN ? "bad" : "good");
+  } else {
+    heelEl.textContent = mode.minHike != null ? `aim ${mode.minHike}°+` : "–";
+    heelEl.className = "v";
+  }
   $("sScore").textContent = Math.round(coach.score()) + "%";
   const holding = coach.holdSince == null ? 0 : t - coach.holdSince;
-  $("sHold").textContent = `${Math.round(holding)}s (${Math.round(coach.longestHold)}s)`;
-  $("sWind").textContent = coach.wind[0].toUpperCase() + coach.wind.slice(1) + (coach.knots != null ? ` ${Math.round(coach.knots)} kn` : "");
-  $("sHeel").textContent = heel.value == null ? "–" : Math.abs(Math.round(heel.value)) + "°";
+  $("sHold").textContent = `${Math.round(holding)}s · ${Math.round(coach.longestHold)}s`;
+  $("sWind").textContent = cap(coach.wind) + (coach.knots != null ? ` ${Math.round(coach.knots)}` : "");
 }
 
 $("stopBtn").addEventListener("click", stopSession);
 function stopSession() {
   running = false;
-  clearInterval(windTimer); windTimer = null;
   try { speechSynthesis.cancel(); } catch {}
   stream?.getTracks().forEach((tr) => tr.stop());
   try { wakeLock?.release(); } catch {}
-  const mins = coach.timeInBoat / 60;
   const lines = [
     `Date: ${new Date().toLocaleString()}`,
-    `Time in the boat: ${mins.toFixed(1)} minutes`,
+    `Time in the boat: ${(coach.timeInBoat / 60).toFixed(1)} minutes`,
     `Good form: ${Math.round(coach.score())}% of the time`,
     `Longest hike hold: ${Math.round(coach.longestHold)} seconds`,
+    `Wind: ${cap(coach.wind)}${coach.knots != null ? ` (${Math.round(coach.knots)} kn from the ${coach.windSource || "forecast"})` : ""}`,
     ...PRIORITY.filter((t) => coach.counts[t]).map((t) => `"${TIPS[t]}" x${coach.counts[t]}`),
   ];
-  if (coach.counts.hike) lines.push("Did you know? In a study of Laser sailors, hiking less hard cost up to 1.7 km/h and 6 degrees of pointing.");
+  if (coach.counts.hike || coach.counts.heel_hike) lines.push("Did you know? In a study of Laser sailors, hiking less hard cost up to 1.7 km/h and 6 degrees of pointing.");
   $("rScore").textContent = Math.round(coach.score()) + "%";
   $("rText").textContent = lines.join("\n");
   $("coach").hidden = true; $("summary").hidden = false;
 }
-
 $("copyBtn").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText($("rText").textContent); $("copyStatus").textContent = "Copied. Paste it to Claude."; }
   catch { $("copyStatus").textContent = "Couldn't copy. Press and hold the text above to copy it."; }
 });
 $("saveBtn").addEventListener("click", () => {
-  const csv = ["seconds,wind,wind_knots,hiking_angle,knee_angle,boat_heel,good_form,camera_view", ...samples.map((r) => r.join(","))].join("\n");
+  const csv = ["seconds,wind,wind_knots,hiking_angle,knee_angle,boat_heel_away,good_form", ...samples.map((r) => r.join(","))].join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   a.download = `ilca-coach-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.csv`;
   document.body.appendChild(a); a.click(); a.remove();
 });
 $("againBtn").addEventListener("click", () => { $("summary").hidden = true; $("setup").hidden = false; });
+
+// for testing
+Object.assign(debug, { houghMast, whitecapPercent, waterLevel, measure });
 </script>
 </body>
 </html>
