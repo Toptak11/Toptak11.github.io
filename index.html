@@ -159,7 +159,7 @@ pre { white-space: pre-wrap; background: var(--mist); border-radius: 12px; paddi
     <p><b>Hiking</b>: how far you lean out, and whether the boat is flat (boat heel).</p>
     <p><b>Legs and head</b>: legs not too bent; head up, looking for gusts.</p>
     <p><b>Light wind</b>: sit in and stay still and smooth.</p>
-    <p><b>Tacks</b>: how fast you get out on the new side.</p>
+    <p><b>Roll tacks</b>: roll before you cross, cross fast, flatten hard on the new side. Scored out of 3.</p>
     <p><b>Rule 42</b>: rocking with your body and pumping the sail with your arm.</p>
     <p><b>Tiredness</b>: your hiking getting weaker, and how long you have hiked.</p>
     <p class="small">The camera follows the sailor automatically (Track). Tap 1×, 2× or 3× to set the zoom yourself.</p>
@@ -394,8 +394,11 @@ function measure(lm2d, w3d) {
   // how far each hand is from its shoulder (for spotting pumping on the mainsheet)
   if (vis(lm2d[15]) > 0.5) m.reachL = len(sub(W(15), W(11)));
   if (vis(lm2d[16]) > 0.5) m.reachR = len(sub(W(16), W(12)));
-  // which direction (seen from above) you are hiking out to: flips when you tack
-  if (out && len(tf) > 0.08) m.az = deg(Math.atan2(tf.z, tf.x));
+  // which side of the boat you're on, as a direction seen from above: the opposite of where your
+  // knees point (works sitting or hiking), or the way your back leans out. It flips when you tack.
+  const hfSide = flat(thigh);
+  if (kneeVis > 0.3 && len(hfSide) > 0.1) m.sideAz = deg(Math.atan2(-hfSide.z, -hfSide.x));
+  else if (out && len(tf) > 0.08) m.sideAz = deg(Math.atan2(tf.z, tf.x));
   // which way the camera sees the sailor: shoulders in line with the camera = from in front/behind the boat
   const shoulders = sub(W(11), W(12));
   m.alongBoat = Math.abs(shoulders.z) > Math.abs(shoulders.x);
@@ -612,33 +615,70 @@ class Coach {
 //  Tacks: you were hiking out on one side, then you are hiking out on the other.
 //  The time in between is how long the tack took (crossing the boat and getting back out).
 // =====================================================================
-const TACK_FAST = 3, TACK_OK = 5;     // seconds
+// Roll tacks, judged in 3 phases (ILCA guides, Olympic coaches):
+//  1. ROLL: lean out hard with your legs just before crossing, to heel the boat to windward
+//  2. CROSS: keep the crossing short
+//  3. FLATTEN: hike out hard straight away on the new side
+// The numbers are a first guess, to tune with real tacks (ideally Olympic sailors' videos).
+const TACK_FAST = 3, TACK_OK = 5;     // crossing time, seconds
+const ROLL_GOOD = 8;                  // lean jumps up this much (degrees) in the last second before crossing
+const FLATTEN_GOOD = 25;              // reach this hiking angle (degrees) within 1.5 s on the new side...
+const FLATTEN_GAIN = 10;              // ...or lean out this much more than when you arrived
 class TackTracker {
-  constructor() { this.sideAz = null; this.lastOnSide = null; this.pendingAz = null; this.pendingCount = 0; this.times = []; }
+  constructor() {
+    this.sideAz = null; this.lastOnSide = null; this.pendingCount = 0;
+    this.hist = []; this.pending = null; this.tacks = [];
+  }
+  get times() { return this.tacks.map((k) => k.cross); }
   update(m, t) {
-    if (!m || m.az == null || m.hike < 15) return null;
-    if (this.sideAz == null) { this.sideAz = m.az; this.lastOnSide = t; return null; }
-    const diff = Math.abs(((m.az - this.sideAz + 540) % 360) - 180);
+    if (m && m.hike != null) this.hist.push([t, m.hike]);
+    while (this.hist.length && t - this.hist[0][0] > 8) this.hist.shift();
+    // a tack waiting for its flatten phase to finish?
+    if (this.pending && t >= this.pending.arrive + 1.5) {
+      const p = this.pending; this.pending = null;
+      return this.judge(p);
+    }
+    if (!m || m.sideAz == null) return null;
+    if (this.sideAz == null) { this.sideAz = m.sideAz; this.lastOnSide = t; return null; }
+    const diff = Math.abs(((m.sideAz - this.sideAz + 540) % 360) - 180);
     if (diff < 60) {                                    // still on the same side
-      this.sideAz += 0.2 * (((m.az - this.sideAz + 540) % 360) - 180);
+      this.sideAz += 0.2 * (((m.sideAz - this.sideAz + 540) % 360) - 180);
       this.lastOnSide = t; this.pendingCount = 0; return null;
     }
-    if (diff > 120) {                                   // hiking out on the other side
+    if (diff > 120) {                                   // now on the other side
       this.pendingCount++;
-      if (this.pendingCount === 1) this.pendingStart = t;
+      if (this.pendingCount === 1) this.arriveAt = t;
       if (this.pendingCount < 4) return null;           // make sure (about a quarter of a second)
-      const seconds = this.pendingStart - this.lastOnSide;
-      this.sideAz = m.az; this.lastOnSide = t; this.pendingCount = 0;
-      if (seconds >= 0.8 && seconds <= 15) { this.times.push(seconds); return seconds; }
+      const leave = this.lastOnSide, arrive = this.arriveAt;
+      this.sideAz = m.sideAz; this.lastOnSide = t; this.pendingCount = 0;
+      if (arrive - leave >= 0.5 && arrive - leave <= 15) this.pending = { leave, arrive };
     }
     return null;
   }
+  judge({ leave, arrive }) {
+    const between = (a, b) => this.hist.filter(([tt]) => tt >= a && tt <= b).map(([, h]) => h);
+    const avg = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
+    const before = between(leave - 3, leave - 1.2), lastSecond = between(leave - 1.2, leave);
+    const after = between(arrive, arrive + 1.5);
+    const k = { cross: arrive - leave };
+    k.rollBoost = before.length && lastSecond.length ? Math.max(...lastSecond) - avg(before) : null;
+    k.goodRoll = k.rollBoost != null && k.rollBoost >= ROLL_GOOD;
+    k.flattenPeak = after.length ? Math.max(...after) : null;
+    k.goodFlatten = after.length > 0 && (k.flattenPeak >= FLATTEN_GOOD || k.flattenPeak - after[0] >= FLATTEN_GAIN);
+    k.fastCross = k.cross <= TACK_OK;
+    k.score = (k.goodRoll ? 1 : 0) + (k.cross <= TACK_FAST ? 1 : k.fastCross ? 0.5 : 0) + (k.goodFlatten ? 1 : 0);
+    this.tacks.push(k);
+    return k;
+  }
 }
-function tackMessage(s) {
-  const secs = s.toFixed(1);
-  if (s <= TACK_FAST) return `Fast tack! ${secs} seconds.`;
-  if (s <= TACK_OK) return `Good tack, ${secs} seconds.`;
-  return `Tack took ${secs} seconds. Cross faster and get out on the new side.`;
+function tackMessage(k) {
+  const secs = `${k.cross.toFixed(1)} seconds`;
+  if (k.goodRoll && k.cross <= TACK_FAST && k.goodFlatten) return `Great roll tack! ${secs}.`;
+  const fix = !k.goodRoll ? "Roll it harder before you cross. Lean out with your legs."
+    : !k.fastCross ? "Cross faster."
+    : !k.goodFlatten ? "Flatten hard on the new side."
+    : "Cross a little faster.";
+  return `Tack, ${secs}. ${fix}`;
 }
 
 // =====================================================================
@@ -942,12 +982,13 @@ function detectStep(video, now) {
     }
     const before = coach.onScreen;
     const p = coach.update(m, t, heelNow);
-    const tackSeconds = m && m.inBoat ? tacks.update(m, t) : null;
-    if (tackSeconds != null) {
+    const tack = tacks.update(m && m.inBoat ? m : null, t);
+    if (tacks.pending) coach.lastTackT = t;               // arms move a lot in a tack: don't call it pumping
+    if (tack) {
       coach.lastTackT = t;
-      coach.say(tackMessage(tackSeconds));
-      $("sTack").textContent = `${tackSeconds.toFixed(1)}s`;
-      $("sTack").className = "v " + (tackSeconds <= TACK_OK ? "good" : "bad");
+      coach.say(tackMessage(tack));
+      $("sTack").textContent = `${tack.cross.toFixed(1)}s · ${tack.score}/3`;
+      $("sTack").className = "v " + (tack.score >= 2.5 ? "good" : "bad");
     }
     if (coach.onScreen !== before) tipShownAt = t;
     if (m && m.inBoat && t - lastSample >= 0.2) {
@@ -1044,7 +1085,13 @@ function stopSession() {
   ];
   const tt = tacks ? tacks.times : [];
   const avgTack = tt.length ? tt.reduce((a, b) => a + b, 0) / tt.length : null;
-  if (tt.length) lines.push(`Tacks: ${tt.length}, average ${avgTack.toFixed(1)} s, fastest ${Math.min(...tt).toFixed(1)} s`);
+  if (tt.length) {
+    const ks = tacks.tacks;
+    lines.push(`Tacks: ${tt.length}, average ${avgTack.toFixed(1)} s, fastest ${Math.min(...tt).toFixed(1)} s`);
+    lines.push(`  Roll before crossing: ${ks.filter((k) => k.goodRoll).length}/${ks.length} good`);
+    lines.push(`  Flatten on the new side: ${ks.filter((k) => k.goodFlatten).length}/${ks.length} good`);
+    lines.push(`  Tack score: ${(ks.reduce((s, k) => s + k.score, 0) / ks.length).toFixed(1)} out of 3`);
+  }
   if (coach.hikeTime >= 30) {
     lines.push(`Hiking time: ${(coach.hikeTime / 60).toFixed(1)} minutes`);
     const first = coach.firstMinuteAngle(), last = coach.recentAngle();
