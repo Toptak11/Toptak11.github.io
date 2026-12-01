@@ -61,8 +61,8 @@ button:disabled { opacity: .6; }
 /* ---------- coaching screen ---------- */
 #coach { max-width: none; padding-block: 8px; gap: 10px; min-height: 100%; }
 .stage { position: relative; width: 100%; height: 62vh; min-height: 240px; background: #06141d; border-radius: 14px; overflow: hidden; }
-.stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.zoomwrap { position: absolute; inset: 0; transform: scale(var(--z, 1)); transform-origin: 50% 50%; }
+.stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; }
+#view { position: absolute; inset: 0; width: 100%; height: 100%; }
 .zoombar { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; z-index: 2; }
 .zoombar button { min-height: 40px; min-width: 48px; padding: 4px 8px; font-size: .95rem; border-radius: 20px;
   background: rgba(6, 20, 29, .6); color: #fff; border: 2px solid rgba(255,255,255,.7); }
@@ -155,6 +155,17 @@ pre { white-space: pre-wrap; background: var(--mist); border-radius: 12px; paddi
   <p id="status" role="status"></p>
 
   <div class="note">
+    <b>What the coach checks</b>
+    <p><b>Hiking</b>: how far you lean out, and whether the boat is flat (boat heel).</p>
+    <p><b>Legs and head</b>: legs not too bent; head up, looking for gusts.</p>
+    <p><b>Light wind</b>: sit in and stay still and smooth.</p>
+    <p><b>Tacks</b>: how fast you get out on the new side.</p>
+    <p><b>Rule 42</b>: rocking with your body and pumping the sail with your arm.</p>
+    <p><b>Tiredness</b>: your hiking getting weaker, and how long you have hiked.</p>
+    <p class="small">The camera follows the sailor automatically (Track). Tap 1×, 2× or 3× to set the zoom yourself.</p>
+  </div>
+
+  <div class="note">
     <b>For the coach</b>
     <p>1. Hold the phone sideways and keep it level. Stay 10 to 15 metres away with the sailor big in the picture. Any side works.</p>
     <p>2. Filming from behind or in front of the boat lets the app also measure how much the boat heels. That decides how hard to hike.</p>
@@ -166,12 +177,11 @@ pre { white-space: pre-wrap; background: var(--mist); border-radius: 12px; paddi
 <!-- ======================= COACHING ======================= -->
 <main id="coach" hidden>
   <div class="stage" id="stage">
-    <div class="zoomwrap" id="zoomwrap">
-      <video id="video" playsinline muted autoplay></video>
-      <canvas id="overlay"></canvas>
-    </div>
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="view"></canvas>
     <div class="zoombar" id="zoomBar">
-      <button data-zoom="1" aria-pressed="true">1×</button>
+      <button data-zoom="auto" aria-pressed="true">Track</button>
+      <button data-zoom="1" aria-pressed="false">1×</button>
       <button data-zoom="2" aria-pressed="false">2×</button>
       <button data-zoom="3" aria-pressed="false">3×</button>
     </div>
@@ -250,11 +260,17 @@ const HEAD_DOWN_ANGLE = 40, HEAD_DOWN_SECONDS = 4, BAD_FORM_SECONDS = 1.5;
 const ROCK_SWING_DEGREES = 8, ROCK_SWINGS = 5, ROCK_WINDOW_SECONDS = 3;
 const STILL_WINDOW_SECONDS = 2, STILL_RANGE_DEGREES = 12;   // light wind: move as little as possible
 const PRAISE_AFTER_SECONDS = 6, SAME_TIP_GAP = 8, PRAISE_GAP = 20;
+// Rule 42 pumping: the sheet hand pulling in and out this much (metres), this many times, within 3 seconds
+const PUMP_SWING_M = 0.12, PUMP_SWINGS = 5, PUMP_WINDOW_SECONDS = 3;
+// Tiredness: compare your hiking now (last 30 s) with your first minute; remind about hiking time
+const TIRED_REF_SECONDS = 60, TIRED_WINDOW_SECONDS = 30, TIRED_DROP_DEGREES = 10, TIRED_GAP = 90;
+const LOAD_REMINDER_MINUTES = 10;
 const DETECT_EVERY_MS = 66;    // about 15 checks a second
 const SMOOTH = 0.35;           // smoothing of the angles (lower = smoother)
 
 const TIPS = {
   rocking:   "Careful, that looks like rocking. Rule 42.",
+  pumping:   "That looks like pumping. Rule 42.",
   heel_hike: "Boat's heeling. Hike harder!",
   ease:      "You're fully hiked. Ease the sheet.",
   hike:      "Hike harder!",
@@ -266,7 +282,7 @@ const TIPS = {
   praise_strong: "Good hiking, hold it!",
   praise_light:  "Nice and still. Keep the boat flat.",
 };
-const PRIORITY = ["rocking", "heel_hike", "ease", "hike", "come_in", "too_much", "still", "legs", "head"];
+const PRIORITY = ["rocking", "pumping", "heel_hike", "ease", "hike", "come_in", "too_much", "still", "legs", "head"];
 
 // Whitecaps on the water -> wind (Beaufort scale descriptions; the % limits are a first guess to tune with real footage)
 const WATER_LEVELS = [
@@ -375,6 +391,9 @@ function measure(lm2d, w3d) {
     m.headDown = 90 - angleBetween(look, down);                          // nose pointing below level
   }
   m.hike = out ? lean : -lean;
+  // how far each hand is from its shoulder (for spotting pumping on the mainsheet)
+  if (vis(lm2d[15]) > 0.5) m.reachL = len(sub(W(15), W(11)));
+  if (vis(lm2d[16]) > 0.5) m.reachR = len(sub(W(16), W(12)));
   // which direction (seen from above) you are hiking out to: flips when you tack
   if (out && len(tf) > 0.08) m.az = deg(Math.atan2(tf.z, tf.x));
   // which way the camera sees the sailor: shoulders in line with the camera = from in front/behind the boat
@@ -487,6 +506,25 @@ class Coach {
     this.onScreen = ""; this.timeInBoat = 0; this.timeGood = 0; this.lastT = null;
     this.counts = Object.fromEntries(PRIORITY.map((t) => [t, 0]));
     this.holdSince = null; this.longestHold = 0;
+    this.arms = []; this.lastTackT = -1e9;
+    this.hikeTime = 0; this.refSum = 0; this.refTime = 0; this.recent = []; this.lastTired = -1e9; this.tiredCount = 0;
+    this.nextLoad = LOAD_REMINDER_MINUTES * 60;
+  }
+  firstMinuteAngle() { return this.refTime > 20 ? this.refSum / this.refTime : null; }
+  recentAngle() { return this.recent.length > 10 ? this.recent.reduce((a, r) => a + r[1], 0) / this.recent.length : null; }
+  // occasional messages that aren't mistakes: hiking time and getting tired
+  infoMessage(t) {
+    if (this.hikeTime >= this.nextLoad) {
+      this.nextLoad += LOAD_REMINDER_MINUTES * 60;
+      return `${Math.round(this.hikeTime / 60)} minutes of hiking. Great work. Shake your legs out when you can.`;
+    }
+    const first = this.firstMinuteAngle(), now = this.recentAngle();
+    if (first != null && now != null && this.hikeTime > TIRED_REF_SECONDS + TIRED_WINDOW_SECONDS &&
+        now < first - TIRED_DROP_DEGREES && t - this.lastTired > TIRED_GAP) {
+      this.lastTired = t; this.tiredCount++;
+      return "Your hiking is getting weaker. Push for ten more seconds, or take a short rest.";
+    }
+    return null;
   }
   say(text) { voice.speak(text); this.onScreen = text; }
   setWind(wind, message) { this.wind = wind; this.since = {}; this.goodSince = null; this.say(message || `${cap(wind)} wind mode.`); }
@@ -504,6 +542,15 @@ class Coach {
     this.history.push([t, m.hike]);
     while (this.history.length && t - this.history[0][0] > ROCK_WINDOW_SECONDS) this.history.shift();
     if (countSwings(this.history.map((x) => x[1]), ROCK_SWING_DEGREES) >= ROCK_SWINGS) p.add("rocking");
+    // Rule 42 pumping: repeated fast pulls of the sheet (not during a tack, when arms move a lot anyway)
+    this.arms.push([t, m.reachL, m.reachR]);
+    while (this.arms.length && t - this.arms[0][0] > PUMP_WINDOW_SECONDS) this.arms.shift();
+    if (t - this.lastTackT > 3 && m.hike > 10) {
+      for (const i of [1, 2]) {
+        const vals = this.arms.map((a) => a[i]).filter((v) => v != null);
+        if (vals.length >= 8 && countSwings(vals, PUMP_SWING_M) >= PUMP_SWINGS) { p.add("pumping"); break; }
+      }
+    }
     if (heel) {
       // The boat decides: keep it flat
       if (heel.leeward > HEEL_HIKE_MORE && this.wind !== "light") p.add(m.hike >= FULL_HIKE ? "ease" : "heel_hike");
@@ -530,6 +577,13 @@ class Coach {
       if (this.holdSince == null) this.holdSince = t;
       this.longestHold = Math.max(this.longestHold, t - this.holdSince);
     } else this.holdSince = null;
+    // hiking time and tiredness
+    if (WIND_MODES[this.wind].minHike != null && m.hike > 15) {
+      this.hikeTime += dt;
+      if (this.hikeTime <= TIRED_REF_SECONDS) { this.refSum += m.hike * dt; this.refTime += dt; }
+      this.recent.push([t, m.hike]);
+    }
+    while (this.recent.length && t - this.recent[0][0] > TIRED_WINDOW_SECONDS) this.recent.shift();
     for (const k of Object.keys(this.since)) if (!p.has(k)) delete this.since[k];
     for (const k of p) if (this.since[k] == null) this.since[k] = t;
     if (voice.busy()) return p;
@@ -540,6 +594,8 @@ class Coach {
         this.say(TIPS[tip]); this.lastSaid[tip] = t; this.counts[tip]++; this.goodSince = null; return p;
       }
     }
+    const info = this.infoMessage(t);
+    if (info) { this.say(info); return p; }
     if (p.size) this.goodSince = null;
     else {
       if (this.goodSince == null) this.goodSince = t;
@@ -586,19 +642,80 @@ function tackMessage(s) {
 }
 
 // =====================================================================
-//  Zoom: the AI looks at the middle of the picture, bigger (helps when the coach is far away)
+//  Tracking: the view follows the sailor and zooms in on them automatically.
+//  The AI also looks at this close-up, so it measures more accurately from far away.
 // =====================================================================
-let zoom = 1;
+const MAX_ZOOM = 4;            // closest the tracker will zoom in
+const TRACK_MARGIN = 2.2;      // view is this many times the sailor's size
+const TRACK_SPEED = 0.25;      // how quickly the view follows (0-1)
+const SEARCH_ZOOM = 2.5;       // when the sailor is lost, the AI scans the picture in tiles this much closer
+let zoomMode = "auto";         // "auto" = follow the sailor, or "1" / "2" / "3"
+let crop = null;               // part of the camera picture the screen shows: {x0, y0, w, h} in pixels
+let lastSeen = 0, searching = true, searchIdx = 0;
 const aiCanvas = document.createElement("canvas");
 const aictx = aiCanvas.getContext("2d");
-function aiInput(video) {
-  if (zoom === 1) return video;
-  const W = video.videoWidth, H = video.videoHeight, cw = Math.round(W / zoom), ch = Math.round(H / zoom);
+
+function fullCrop(video) { return { x0: 0, y0: 0, w: video.videoWidth, h: video.videoHeight }; }
+function centreCrop(video, z) {
+  const W = video.videoWidth, H = video.videoHeight;
+  return { x0: (W - W / z) / 2, y0: (H - H / z) / 2, w: W / z, h: H / z };
+}
+function clampCrop(c, video) {
+  const W = video.videoWidth, H = video.videoHeight;
+  const h = clamp(c.h, H / MAX_ZOOM, H), w = h * W / H;
+  return { w, h, x0: clamp(c.x0, 0, W - w), y0: clamp(c.y0, 0, H - h) };
+}
+// While searching: the whole picture, then 16 overlapping close-up tiles, one per check (about 1 second per sweep)
+function searchTiles(video) {
+  const W = video.videoWidth, H = video.videoHeight, w = W / SEARCH_ZOOM, h = H / SEARCH_ZOOM;
+  const tiles = [fullCrop(video)];
+  for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) tiles.push({ x0: (i * (W - w)) / 3, y0: (j * (H - h)) / 3, w, h });
+  return tiles;
+}
+// which part of the picture the AI looks at this time
+function pickAiCrop(video) {
+  if (!crop) crop = fullCrop(video);
+  if (zoomMode === "auto" && searching) { const tiles = searchTiles(video); return tiles[searchIdx++ % tiles.length]; }
+  return { ...crop };
+}
+function aiInput(video, c) {
+  if (c.w >= video.videoWidth - 1) return video;
+  const cw = Math.round(c.w), ch = Math.round(c.h);
   if (aiCanvas.width !== cw || aiCanvas.height !== ch) { aiCanvas.width = cw; aiCanvas.height = ch; }
-  aictx.drawImage(video, (W - cw) / 2, (H - ch) / 2, cw, ch, 0, 0, cw, ch);
+  aictx.drawImage(video, c.x0, c.y0, c.w, c.h, 0, 0, cw, ch);
   return aiCanvas;
 }
-const toFull = (lm) => lm && lm.map((p) => ({ ...p, x: 0.5 + (p.x - 0.5) / zoom, y: 0.5 + (p.y - 0.5) / zoom }));
+// landmarks found in the close-up -> positions in the whole camera picture (0-1)
+function toFull(lm, used, video) {
+  if (!lm) return null;
+  const W = video.videoWidth, H = video.videoHeight;
+  return lm.map((p) => ({ ...p, x: (used.x0 + p.x * used.w) / W, y: (used.y0 + p.y * used.h) / H }));
+}
+function updateTracking(lm, video, now) {
+  if (zoomMode !== "auto") { crop = centreCrop(video, Number(zoomMode)); return; }
+  const W = video.videoWidth, H = video.videoHeight;
+  if (!crop) crop = fullCrop(video);
+  if (lm) {
+    lastSeen = now;
+    const pts = lm.filter((p) => vis(p) > 0.3);
+    if (pts.length < 6) return;
+    const xs = pts.map((p) => p.x * W), ys = pts.map((p) => p.y * H);
+    const bw = Math.max(...xs) - Math.min(...xs), bh = Math.max(...ys) - Math.min(...ys);
+    const cx = (Math.max(...xs) + Math.min(...xs)) / 2, cy = (Math.max(...ys) + Math.min(...ys)) / 2;
+    const h = Math.max(bh * TRACK_MARGIN, bw * TRACK_MARGIN * H / W, H / MAX_ZOOM);
+    const target = clampCrop({ h, x0: cx - (h * W / H) / 2, y0: cy - h / 2 }, video);
+    if (searching) { crop = target; searching = false; return; }      // found: jump straight to the sailor
+    crop = clampCrop({
+      x0: crop.x0 + TRACK_SPEED * (target.x0 - crop.x0), y0: crop.y0 + TRACK_SPEED * (target.y0 - crop.y0),
+      h: crop.h + TRACK_SPEED * (target.h - crop.h),
+    }, video);
+  } else if (now - lastSeen > 700) {
+    // lost the sailor: search the picture in tiles, and slowly zoom the screen back out
+    searching = true;
+    const cx = crop.x0 + crop.w / 2, cy = crop.y0 + crop.h / 2, h = Math.min(H, crop.h * 1.08);
+    crop = clampCrop({ h, x0: cx - (h * W / H) / 2, y0: cy - h / 2 }, video);
+  }
+}
 
 // =====================================================================
 //  Today's forecast (free data from open-meteo.com)
@@ -640,11 +757,15 @@ let landmarker = null, stream = null, running = false, coach = null, wakeLock = 
 let startTime = 0, lastDetect = 0, lastVideoTime = -1, samples = [], lastSample = -1, tipShownAt = 0;
 let smooth = null, heelNow = null, heelSince = 0, lastMastCheck = 0, waterCheck = null, tacks = null;
 
+let lastLm = null, lastP = new Set();     // most recent skeleton, for drawing every frame
+
 $("zoomBar").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  zoom = Number(b.dataset.zoom);
-  $("zoomwrap").style.setProperty("--z", zoom);
-  pressOne("zoomBar", "zoom", String(zoom));
+  zoomMode = b.dataset.zoom;
+  pressOne("zoomBar", "zoom", zoomMode);
+  const video = $("video");
+  if (video.videoWidth) crop = zoomMode === "auto" ? fullCrop(video) : centreCrop(video, Number(zoomMode));
+  searching = zoomMode === "auto";
   smooth = null;
 });
 
@@ -709,9 +830,8 @@ async function startCamera() {
   const video = $("video");
   video.srcObject = stream;
   await video.play();
-  const mirror = camera === "user";
-  video.classList.toggle("mirror", mirror);
-  $("overlay").classList.toggle("mirror", mirror);
+  $("view").classList.toggle("mirror", camera === "user");
+  crop = null; searching = true; searchIdx = 0;
 }
 async function keepScreenOn() { try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {} }
 document.addEventListener("visibilitychange", async () => {
@@ -756,6 +876,7 @@ $("startBtn").addEventListener("click", async () => {
 $("waterBtn").addEventListener("click", () => {
   if (!coach || waterCheck) return;
   waterCheck = { until: performance.now() + 4000, readings: [] };
+  if ($("video").videoWidth) crop = fullCrop($("video"));       // show the whole picture while checking
   $("waterBtn").disabled = true; $("waterBtn").textContent = "Checking...";
   coach.say("Checking the water. Point at open water.");
 });
@@ -778,13 +899,27 @@ function stepWaterCheck(video, now) {
 function loop() {
   if (!running) return;
   const video = $("video"), now = performance.now();
-  if (video.readyState >= 2 && now - lastDetect >= DETECT_EVERY_MS && video.currentTime !== lastVideoTime) {
-    lastDetect = now; lastVideoTime = video.currentTime;
-    const t = (now - startTime) / 1000;
-    if (waterCheck) { stepWaterCheck(video, now); draw(null, null, new Set(), t); requestAnimationFrame(loop); return; }
-    let res = null;
-    try { res = landmarker.detectForVideo(aiInput(video), now); } catch (e) { debug.errors.push(String(e)); }
-    const lm = toFull(res?.landmarks?.[0] || null), w3 = res?.worldLandmarks?.[0] || null;
+  if (video.readyState >= 2 && video.videoWidth) {
+    if (now - lastDetect >= DETECT_EVERY_MS && video.currentTime !== lastVideoTime) {
+      lastDetect = now; lastVideoTime = video.currentTime;
+      detectStep(video, now);
+    }
+    render(video);
+  }
+  requestAnimationFrame(loop);
+}
+
+function detectStep(video, now) {
+  const t = (now - startTime) / 1000;
+  if (waterCheck) { stepWaterCheck(video, now); lastLm = null; updateStats(null, new Set(), t); return; }
+  let res = null;
+  const used = pickAiCrop(video);
+  const input = aiInput(video, used);
+  try { res = landmarker.detectForVideo(input, now); } catch (e) { debug.errors.push(String(e)); }
+  const lm = toFull(res?.landmarks?.[0] || null, used, video), w3 = res?.worldLandmarks?.[0] || null;
+  updateTracking(lm, video, now);
+  debug.crop = crop && { zoom: +(video.videoWidth / crop.w).toFixed(2), x0: Math.round(crop.x0), y0: Math.round(crop.y0), searching };
+  {
     const raw = measure(lm, w3);
     // smooth the angles so one wobbly frame doesn't trigger a tip
     let m = raw;
@@ -809,6 +944,7 @@ function loop() {
     const p = coach.update(m, t, heelNow);
     const tackSeconds = m && m.inBoat ? tacks.update(m, t) : null;
     if (tackSeconds != null) {
+      coach.lastTackT = t;
       coach.say(tackMessage(tackSeconds));
       $("sTack").textContent = `${tackSeconds.toFixed(1)}s`;
       $("sTack").className = "v " + (tackSeconds <= TACK_OK ? "good" : "bad");
@@ -819,9 +955,9 @@ function loop() {
         m.knee == null ? "" : Math.round(m.knee), heelNow ? Math.round(heelNow.leeward) : "", p.size ? 0 : 1]);
       lastSample = t;
     }
-    draw(lm, m, p, t);
+    lastLm = lm; lastP = p;
+    updateStats(m, p, t);
   }
-  requestAnimationFrame(loop);
 }
 
 // phone on the sailor's own boat: the phone rolls with the boat, so its tilt is the heel
@@ -835,25 +971,35 @@ function boatSensorHeel(lm) {
   return { leeward: (roll - boatZero) * sailorSide, sensor: true };
 }
 
-function draw(lm, m, p, t) {
-  const video = $("video"), c = $("overlay"), ctx = c.getContext("2d");
-  const w = video.videoWidth, h = video.videoHeight;
-  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-  ctx.clearRect(0, 0, w, h);
-  if (lm) {
-    ctx.lineWidth = Math.max(3, w / 220); ctx.lineCap = "round";
-    ctx.strokeStyle = p.size ? "#ff3b3b" : "#2ee59d";
+// Draw the (tracked, zoomed) camera picture with the skeleton and the mast line, every screen refresh
+function render(video) {
+  const c = $("view"), ctx = c.getContext("2d");
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cw = Math.round(c.clientWidth * dpr), ch = Math.round(c.clientHeight * dpr);
+  if (!cw || !ch) return;
+  if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
+  const src = crop || fullCrop(video), W = video.videoWidth, H = video.videoHeight;
+  const k = Math.min(cw / src.w, ch / src.h), dw = src.w * k, dh = src.h * k, dx = (cw - dw) / 2, dy = (ch - dh) / 2;
+  ctx.fillStyle = "#06141d"; ctx.fillRect(0, 0, cw, ch);
+  ctx.drawImage(video, src.x0, src.y0, src.w, src.h, dx, dy, dw, dh);
+  const P = (nx, ny) => [dx + (nx * W - src.x0) * k, dy + (ny * H - src.y0) * k];
+  if (lastLm) {
+    ctx.lineWidth = Math.max(3, cw / 160); ctx.lineCap = "round";
+    ctx.strokeStyle = lastP.size ? "#ff3b3b" : "#2ee59d";
     for (const [a, b] of SKELETON) {
-      if (vis(lm[a]) < 0.3 || vis(lm[b]) < 0.3) continue;
-      ctx.beginPath(); ctx.moveTo(lm[a].x * w, lm[a].y * h); ctx.lineTo(lm[b].x * w, lm[b].y * h); ctx.stroke();
+      if (vis(lastLm[a]) < 0.3 || vis(lastLm[b]) < 0.3) continue;
+      ctx.beginPath(); ctx.moveTo(...P(lastLm[a].x, lastLm[a].y)); ctx.lineTo(...P(lastLm[b].x, lastLm[b].y)); ctx.stroke();
     }
   }
   if (heelNow && heelNow.line) {                       // show the mast the app found
     const L = heelNow.line, s = L.scaleX, tn = Math.tan(rad(L.tiltRight));
-    ctx.strokeStyle = "#4db8ff"; ctx.lineWidth = Math.max(2, w / 300); ctx.setLineDash([12, 8]);
-    ctx.beginPath(); ctx.moveTo(L.xBottom * s, L.yBottom * s);
-    ctx.lineTo((L.xBottom + (L.yBottom - L.yTop) * tn) * s, L.yTop * s); ctx.stroke(); ctx.setLineDash([]);
+    ctx.strokeStyle = "#4db8ff"; ctx.lineWidth = Math.max(2, cw / 220); ctx.setLineDash([12, 8]);
+    ctx.beginPath(); ctx.moveTo(...P((L.xBottom * s) / W, (L.yBottom * s) / H));
+    ctx.lineTo(...P(((L.xBottom + (L.yBottom - L.yTop) * tn) * s) / W, (L.yTop * s) / H)); ctx.stroke(); ctx.setLineDash([]);
   }
+}
+
+function updateStats(m, p, t) {
   const tipEl = $("tip");
   let tip, cls = "";
   if (waterCheck) tip = "Checking the water...";
@@ -899,6 +1045,13 @@ function stopSession() {
   const tt = tacks ? tacks.times : [];
   const avgTack = tt.length ? tt.reduce((a, b) => a + b, 0) / tt.length : null;
   if (tt.length) lines.push(`Tacks: ${tt.length}, average ${avgTack.toFixed(1)} s, fastest ${Math.min(...tt).toFixed(1)} s`);
+  if (coach.hikeTime >= 30) {
+    lines.push(`Hiking time: ${(coach.hikeTime / 60).toFixed(1)} minutes`);
+    const first = coach.firstMinuteAngle(), last = coach.recentAngle();
+    if (first != null && last != null && coach.hikeTime > TIRED_REF_SECONDS + TIRED_WINDOW_SECONDS)
+      lines.push(`Hiking angle: ${Math.round(first)}° in the first minute, ${Math.round(last)}° at the end` +
+        (last < first - TIRED_DROP_DEGREES ? " (getting tired)" : " (well held)"));
+  }
   lines.push(...PRIORITY.filter((t) => coach.counts[t]).map((t) => `"${TIPS[t]}" x${coach.counts[t]}`));
   if (coach.counts.hike || coach.counts.heel_hike) lines.push("Did you know? In a study of Laser sailors, hiking less hard cost up to 1.7 km/h and 6 degrees of pointing.");
   $("rScore").textContent = Math.round(coach.score()) + "%";
@@ -975,7 +1128,7 @@ $("saveBtn").addEventListener("click", () => {
 $("againBtn").addEventListener("click", () => { $("summary").hidden = true; $("setup").hidden = false; });
 
 // for testing
-Object.assign(debug, { houghMast, whitecapPercent, waterLevel, measure, TackTracker, tackMessage });
+Object.assign(debug, { houghMast, whitecapPercent, waterLevel, measure, TackTracker, tackMessage, Coach });
 </script>
 </body>
 </html>
