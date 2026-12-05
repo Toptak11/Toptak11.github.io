@@ -261,7 +261,9 @@ const ROCK_SWING_DEGREES = 8, ROCK_SWINGS = 5, ROCK_WINDOW_SECONDS = 3;
 const STILL_WINDOW_SECONDS = 2, STILL_RANGE_DEGREES = 12;   // light wind: move as little as possible
 const PRAISE_AFTER_SECONDS = 6, SAME_TIP_GAP = 8, PRAISE_GAP = 20;
 // Rule 42 pumping: the sheet hand pulling in and out this much (metres), this many times, within 3 seconds
-const PUMP_SWING_M = 0.12, PUMP_SWINGS = 5, PUMP_WINDOW_SECONDS = 3;
+// (made stricter after the first real test on the water, 4 Dec 2026: normal sheet trimming filmed from
+//  far away was being called pumping)
+const PUMP_SWING_M = 0.2, PUMP_SWINGS = 6, PUMP_WINDOW_SECONDS = 3;
 // Tiredness: compare your hiking now (last 30 s) with your first minute; remind about hiking time
 const TIRED_REF_SECONDS = 60, TIRED_WINDOW_SECONDS = 30, TIRED_DROP_DEGREES = 10, TIRED_GAP = 90;
 const LOAD_REMINDER_MINUTES = 10;
@@ -392,8 +394,9 @@ function measure(lm2d, w3d) {
   }
   m.hike = out ? lean : -lean;
   // how far each hand is from its shoulder (for spotting pumping on the mainsheet)
-  if (vis(lm2d[15]) > 0.5) m.reachL = len(sub(W(15), W(11)));
-  if (vis(lm2d[16]) > 0.5) m.reachR = len(sub(W(16), W(12)));
+  // (only hands the AI can see clearly: blurry, far-away hands jump around and look like pumping)
+  if (vis(lm2d[15]) > 0.75) m.reachL = len(sub(W(15), W(11)));
+  if (vis(lm2d[16]) > 0.75) m.reachR = len(sub(W(16), W(12)));
   // which side of the boat you're on, as a direction seen from above: the opposite of where your
   // knees point (works sitting or hiking), or the way your back leans out. It flips when you tack.
   const hfSide = flat(thigh);
@@ -401,7 +404,7 @@ function measure(lm2d, w3d) {
   else if (out && len(tf) > 0.08) m.sideAz = deg(Math.atan2(tf.z, tf.x));
   // which way the camera sees the sailor: shoulders in line with the camera = from in front/behind the boat
   const shoulders = sub(W(11), W(12));
-  m.alongBoat = Math.abs(shoulders.z) > Math.abs(shoulders.x);
+  m.alongBoat = Math.abs(shoulders.z) > 0.5 * Math.abs(shoulders.x);   // includes filming from behind at an angle
   return m;
 }
 
@@ -550,7 +553,9 @@ class Coach {
     while (this.arms.length && t - this.arms[0][0] > PUMP_WINDOW_SECONDS) this.arms.shift();
     if (t - this.lastTackT > 3 && m.hike > 10) {
       for (const i of [1, 2]) {
-        const vals = this.arms.map((a) => a[i]).filter((v) => v != null);
+        const raw = this.arms.map((a) => a[i]).filter((v) => v != null);
+        // average over 4 readings: random jitter cancels out, a real pumping rhythm stays
+        const vals = raw.slice(3).map((_, k) => (raw[k] + raw[k + 1] + raw[k + 2] + raw[k + 3]) / 4);
         if (vals.length >= 8 && countSwings(vals, PUMP_SWING_M) >= PUMP_SWINGS) { p.add("pumping"); break; }
       }
     }
@@ -798,6 +803,7 @@ let startTime = 0, lastDetect = 0, lastVideoTime = -1, samples = [], lastSample 
 let smooth = null, heelNow = null, heelSince = 0, lastMastCheck = 0, waterCheck = null, tacks = null;
 
 let lastLm = null, lastP = new Set();     // most recent skeleton, for drawing every frame
+let recentHikes = [];                     // last few raw hiking angles (for the middle-value filter)
 
 $("zoomBar").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
@@ -961,7 +967,13 @@ function detectStep(video, now) {
   debug.crop = crop && { zoom: +(video.videoWidth / crop.w).toFixed(2), x0: Math.round(crop.x0), y0: Math.round(crop.y0), searching };
   {
     const raw = measure(lm, w3);
-    // smooth the angles so one wobbly frame doesn't trigger a tip
+    // smooth the angles so one wobbly frame doesn't trigger a tip:
+    // first take the middle value of the last 5 readings (throws away single wild ones, like an 88°),
+    // then smooth that
+    if (raw) {
+      recentHikes.push(raw.hike); if (recentHikes.length > 5) recentHikes.shift();
+      raw.hike = [...recentHikes].sort((a, b) => a - b)[recentHikes.length >> 1];
+    } else recentHikes = [];
     let m = raw;
     if (raw) {
       smooth = smooth && Math.sign(smooth.hike) === Math.sign(raw.hike) ? smooth : { ...raw };
