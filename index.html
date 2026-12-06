@@ -265,7 +265,7 @@ pre { white-space: pre-wrap; background: var(--mist); border-radius: 12px; paddi
         <div class="n" id="nowNums"></div>
       </div>
       <div class="row">
-        <button id="saveVideoBtn">Save video</button>
+        <button id="saveVideoBtn">Save to camera roll</button>
       </div>
       <p class="small" id="videoNote"></p>
     </div>
@@ -1371,48 +1371,44 @@ function drawScene(ctx, ox, oy, cw, ch, video) {
   ctx.restore();
 }
 
-// heel: + = boat heeling away from you; hike: your back angle from upright (+ = leaning out).
-// You are always drawn on the left side deck, seen from behind the boat.
-function drawGauge(ctx, x, y, s, heel, hike) {
-  const h = s * 0.95, hr = rad(heel ?? 0);
-  const heelBad = heel != null && (heel > HEEL_HIKE_MORE || heel < -HEEL_COME_IN);
+// The numbers shown on the left of the video (live, and written into the recording)
+const HEEL_TIPS = ["heel_hike", "ease", "come_in", "light_heel", "light_over"];
+function statsRows(t, full) {
+  const rows = [];
+  const hike = lastM ? Math.round(lastM.hike) : null;
   const hikeBad = lastP.has("hike") || lastP.has("heel_hike") || lastP.has("too_much");
+  rows.push(["Hiking angle", hike == null ? "–" : `${hike}°`, hike == null ? "" : hikeBad ? "bad" : "good"]);
+  const hv = heelNow ? Math.round(heelNow.leeward) : null;
+  rows.push(["Boat heel", hv == null ? "–" : hv === 0 ? "flat" : `${Math.abs(hv)}° ${hv > 0 ? "away" : "to you"}`,
+    hv == null ? "" : HEEL_TIPS.some((k) => lastP.has(k)) ? "bad" : "good"]);
+  if (coach) rows.push(["Good form", `${Math.round(coach.score())}%`, ""]);
+  if (coach && full) {
+    const hold = coach.holdSince == null ? 0 : t - coach.holdSince;
+    rows.push(["Hike hold", `${Math.round(hold)}s · best ${Math.round(coach.longestHold)}s`, ""]);
+  }
+  const last = tacks && tacks.tacks[tacks.tacks.length - 1];
+  rows.push(["Last tack", last ? `${last.cross.toFixed(1)}s · ${last.score}/3` : "–", last ? (last.score >= 2.5 ? "good" : "bad") : ""]);
+  if (coach && full) rows.push(["Wind", cap(coach.wind) + (coach.knots != null ? ` ${Math.round(coach.knots)} kn` : ""), ""]);
+  return rows;
+}
+const STAT_COLOURS = { good: "#2ee59d", bad: "#ff8a7a", "": "#ffffff" };
+function drawStats(ctx, x, y, w, rows) {
+  const pad = w * 0.08, rh = w * 0.27, h = pad * 2 + rows.length * rh;
   ctx.save();
   ctx.fillStyle = "rgba(6, 20, 29, .72)";
-  ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, s, h, s * 0.08); else ctx.rect(x, y, s, h); ctx.fill();
-  const cx = x + s * 0.58, wy = y + s * 0.5;
-  ctx.strokeStyle = "#4db8ff"; ctx.lineWidth = Math.max(1, s / 90);                 // the water
-  ctx.beginPath(); ctx.moveTo(x + s * 0.06, wy); ctx.lineTo(x + s * 0.94, wy); ctx.stroke();
-  ctx.save();
-  ctx.translate(cx, wy); ctx.rotate(hr);                                           // the boat, heeled
-  ctx.strokeStyle = heel == null ? "#8aa0ae" : heelBad ? "#ff6b5b" : "#2ee59d";
-  ctx.lineWidth = Math.max(2, s / 32); ctx.lineCap = "round"; ctx.lineJoin = "round";
-  const bw = s * 0.24;
-  ctx.beginPath(); ctx.moveTo(-bw, -s * 0.05); ctx.quadraticCurveTo(-bw, s * 0.11, 0, s * 0.12);
-  ctx.quadraticCurveTo(bw, s * 0.11, bw, -s * 0.05); ctx.closePath(); ctx.stroke();  // hull
-  ctx.beginPath(); ctx.moveTo(0, -s * 0.05); ctx.lineTo(0, -s * 0.42); ctx.stroke();  // mast
-  ctx.restore();
-  if (hike != null) {                                                              // you, against the true vertical
-    const gx = -bw, gy = -s * 0.05;
-    const px = cx + gx * Math.cos(hr) - gy * Math.sin(hr), py = wy + gx * Math.sin(hr) + gy * Math.cos(hr);
-    const L = s * 0.27, a = rad(hike);
-    const ex = px - Math.sin(a) * L, ey = py - Math.cos(a) * L;
-    ctx.strokeStyle = hikeBad ? "#ff6b5b" : "#ffffff"; ctx.lineWidth = Math.max(3, s / 22); ctx.lineCap = "round";
-    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(ex, ey); ctx.stroke();
-    ctx.fillStyle = ctx.strokeStyle;
-    ctx.beginPath(); ctx.arc(ex - Math.sin(a) * s * 0.055, ey - Math.cos(a) * s * 0.055, s * 0.05, 0, 2 * Math.PI); ctx.fill();
-  }
-  ctx.font = `700 ${Math.round(s * 0.115)}px ${appFont()}`;
+  ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, w * 0.06); else ctx.rect(x, y, w, h); ctx.fill();
   ctx.textBaseline = "alphabetic";
-  ctx.fillStyle = hike == null ? "#8aa0ae" : hikeBad ? "#ff8a7a" : "#ffffff";
-  ctx.fillText(`You ${hike == null ? "–" : Math.round(hike) + "°"}`, x + s * 0.07, y + h - s * 0.18);
-  const hv = heel == null ? null : Math.round(heel);
-  ctx.fillStyle = heel == null ? "#8aa0ae" : heelBad ? "#ff8a7a" : "#2ee59d";
-  ctx.fillText(`Boat ${hv == null ? "–" : hv === 0 ? "flat" : Math.abs(hv) + "°" + (hv > 0 ? " away" : " to you")}`, x + s * 0.07, y + h - s * 0.05);
+  rows.forEach(([k, v, cls], i) => {
+    const top = y + pad + i * rh;
+    ctx.font = `700 ${Math.round(w * 0.075)}px ${appFont()}`; ctx.fillStyle = "#b5c6d1";
+    ctx.fillText(k.toUpperCase(), x + pad, top + rh * 0.34);
+    ctx.font = `800 ${Math.round(w * 0.135)}px ${appFont()}`; ctx.fillStyle = v === "–" ? "#8aa0ae" : STAT_COLOURS[cls];
+    ctx.fillText(v, x + pad, top + rh * 0.86, w - pad * 2);
+  });
   ctx.restore();
 }
 
-// the live view: camera + skeleton + gauge, redrawn every screen refresh
+// the live view: camera + skeleton + your numbers, redrawn every screen refresh
 function render(video) {
   const c = $("view"), ctx = c.getContext("2d");
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -1421,10 +1417,10 @@ function render(video) {
   if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
   drawScene(ctx, 0, 0, cw, ch, video);
   if (waterCheck) return;
-  const s = Math.round(Math.min(150 * dpr, cw * 0.3, ch * 0.3)), gx = 10 * dpr, gy = 44 * dpr;
+  const w = Math.round(Math.min(200 * dpr, cw * 0.42, ch * 0.45)), gx = 10 * dpr, gy = 44 * dpr;
   ctx.save();
   if (camera === "user") { ctx.translate(cw, 0); ctx.scale(-1, 1); }              // the view is mirrored: keep the words readable
-  drawGauge(ctx, camera === "user" ? cw - gx - s : gx, gy, s, heelNow ? heelNow.leeward : null, lastM ? lastM.hike : null);
+  drawStats(ctx, camera === "user" ? cw - gx - w : gx, gy, w, statsRows((performance.now() - startTime) / 1000, false));
   ctx.restore();
 }
 
@@ -1497,7 +1493,7 @@ function fitText(g, text, maxW, size, weight = 800) {
 function drawRecFrame(video, t) {
   const g = rec.ctx, W = REC_W, H = REC_VIDEO_H;
   drawScene(g, 0, 0, W, H, video);
-  if (!waterCheck) drawGauge(g, 14, 14, 170, heelNow ? heelNow.leeward : null, lastM ? lastM.hike : null);
+  if (!waterCheck) drawStats(g, 14, 14, 200, statsRows(t, true));
   // the bar below the video: what to improve right now
   g.fillStyle = caption.cls === "bad" ? "#6b1a12" : caption.cls === "good" ? "#0d4a35" : "#0b2a3c";
   g.fillRect(0, H, W, REC_BAR_H);
@@ -1505,7 +1501,6 @@ function drawRecFrame(video, t) {
   fitText(g, caption.text || "", W - 40, 42);
   g.fillText(caption.text || "", 20, H + 54);
   const bits = [clock(t)];
-  if (coach) bits.push(`Good form ${Math.round(coach.score())}%`, `${cap(coach.wind)} wind`);
   const last = tacks && tacks.tacks[tacks.tacks.length - 1];
   if (last && t - last.t < 8) bits.push(tackLine(last));
   g.fillStyle = "#c9d7e0"; fitText(g, bits.join("   ·   "), W - 40, 26, 600);
@@ -1674,7 +1669,7 @@ async function stopSession() {
 // =====================================================================
 //  Review screen: your video small on the side; below it, what to improve at that moment
 // =====================================================================
-const replay = { session: null, url: null, blob: null, moments: [] };
+const replay = { session: null, url: null, blob: null, file: null, moments: [] };
 const EVENT_KINDS = new Set(["tip", "tack", "praise"]);
 function showSummary(s) {
   replay.session = s;
@@ -1711,7 +1706,8 @@ function showVideo(blob, note = "") {
   const v = $("replay");
   if (replay.url) { URL.revokeObjectURL(replay.url); replay.url = null; }
   replay.blob = blob;
-  $("videoNote").textContent = note;
+  replay.file = blob ? videoFile() : null;
+  $("videoNote").textContent = note || (blob ? SAVE_HINT : "");
   $("saveVideoBtn").hidden = !blob;
   v.hidden = !blob;
   if (!blob) { v.removeAttribute("src"); v.load(); return; }
@@ -1770,19 +1766,34 @@ window.addEventListener("resize", () => {
   chartTimer = setTimeout(() => { if (!$("summary").hidden && replay.session) drawChart(replay.session); }, 150);
 });
 $("replay").addEventListener("timeupdate", () => { if (replay.session) setNow($("replay").currentTime + (replay.session.recStartT || 0)); });
-$("saveVideoBtn").addEventListener("click", async () => {
-  const blob = replay.blob; if (!blob) return;
-  const ext = blob.type.includes("mp4") ? "mp4" : "webm";
+// Websites can't put a video straight into Photos: the way in is the Share sheet's "Save Video".
+// Share ONLY the video file (with a title or text added, iPhones hide "Save Video").
+function videoFile() {
+  const blob = replay.blob; if (!blob) return null;
+  const mp4 = blob.type.includes("mp4");
   const d = new Date(replay.session ? replay.session.date : Date.now());
-  const name = `ilca-coach-${d.toISOString().slice(0, 16).replace(/[:T]/g, "-")}.${ext}`;
-  const file = new File([blob], name, { type: blob.type });
-  try {
-    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: "ILCA Coach session" }); return; }
-  } catch (e) { if (e && e.name === "AbortError") return; }
+  const name = `ilca-coach-${d.toISOString().slice(0, 16).replace(/[:T]/g, "-")}.${mp4 ? "mp4" : "webm"}`;
+  return new File([blob], name, { type: mp4 ? "video/mp4" : "video/webm" });
+}
+const canShareVideo = (file) => { try { return !!(file && navigator.canShare && navigator.canShare({ files: [file] })); } catch { return false; } };
+const SAVE_HINT = /iPhone|iPad|iPod/.test(navigator.userAgent) ? "Tap Save to camera roll, then Save Video." : "Tap Save to camera roll, then choose Photos or Gallery.";
+$("saveVideoBtn").addEventListener("click", async () => {
+  const file = replay.file || videoFile(); if (!file) return;
+  if (canShareVideo(file)) {
+    try {
+      await navigator.share({ files: [file] });                    // straight away, while it still counts as your tap
+      $("videoNote").textContent = "If you tapped Save Video, it's in your camera roll now.";
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      $("videoNote").textContent = "Couldn't open the save menu: " + (e && e.message ? e.message : e);
+    }
+    return;
+  }
+  // this browser can't share files: download it instead
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(file); a.download = name;
+  a.href = URL.createObjectURL(file); a.download = file.name;
   document.body.appendChild(a); a.click(); a.remove();
-  $("videoNote").textContent = "Video saved to your downloads.";
+  $("videoNote").textContent = "This browser saved it to Downloads (Files). To put it in Photos: open it in Files, tap Share, then Save Video. Using Safari works best.";
 });
 
 // ---- progress across sessions (kept on this phone) ----
@@ -1859,7 +1870,7 @@ $("saveBtn").addEventListener("click", () => {
 $("againBtn").addEventListener("click", () => { $("replay").pause(); $("summary").hidden = true; $("setup").hidden = false; window.scrollTo(0, 0); });
 
 // for testing
-Object.assign(debug, { houghMast, whitecapPercent, waterLevel, measure, TackTracker, tackMessage, tackLine, Coach, boat, rec, db, drawGauge });
+Object.assign(debug, { houghMast, whitecapPercent, waterLevel, measure, TackTracker, tackMessage, tackLine, Coach, boat, rec, db, drawStats, statsRows });
 Object.defineProperty(debug, "tacks", { get: () => tacks });
 Object.defineProperty(debug, "boatZero", { get: () => boatZero });
 </script>
