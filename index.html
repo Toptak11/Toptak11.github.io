@@ -945,13 +945,10 @@ function tackLine(k) {
 // =====================================================================
 const MAX_ZOOM = 4;            // closest the tracker will zoom in
 const TRACK_MARGIN = 2.2;      // view is this many times the sailor's size
-const TRACK_SPEED = 0.25;      // how quickly the view follows (0-1)
+const TRACK_TIME = 0.23;       // how quickly the view follows: it closes most of the gap in this many seconds
 const SEARCH_ZOOM = 2.5;       // when the sailor is lost, the AI scans the picture in tiles this much closer
 let crop = null;               // part of the camera picture the screen shows: {x0, y0, w, h} in pixels
-let aiCrop = null;             // part of the camera picture the AI looks at (see updateTracking)
-const AI_EDGE = 0.12;          // the AI's view only moves when the sailor gets this close to its edge (share of its size)...
-const AI_ZOOM_CHANGE = 1.4;    // ...or when it needs to zoom in or out this much
-let lastSeen = 0, searching = true, searchIdx = 0;
+let lastSeen = 0, lastFollow = 0, searching = true, searchIdx = 0;
 const aiCanvas = document.createElement("canvas");
 const aictx = aiCanvas.getContext("2d");
 
@@ -978,15 +975,7 @@ function searchTiles(video) {
 function pickAiCrop(video) {
   if (!crop) crop = fullCrop(video);
   if (searching) { const tiles = searchTiles(video); return tiles[searchIdx++ % tiles.length]; }
-  return { ...(aiCrop || crop) };
-}
-// Does the AI's view need to move? Yes if the sailor is getting near one of its edges (an edge on the edge
-// of the camera picture doesn't count: you can't go further), or if it's far too zoomed in or out.
-function aiViewNeedsMove(v, box, target, video) {
-  const mx = v.w * AI_EDGE, my = v.h * AI_EDGE, W = video.videoWidth, H = video.videoHeight;
-  const out = (v.x0 > 1 && box.x0 < v.x0 + mx) || (v.x0 + v.w < W - 1 && box.x1 > v.x0 + v.w - mx) ||
-              (v.y0 > 1 && box.y0 < v.y0 + my) || (v.y0 + v.h < H - 1 && box.y1 > v.y0 + v.h - my);
-  return out || target.h / v.h > AI_ZOOM_CHANGE || v.h / target.h > AI_ZOOM_CHANGE;
+  return { ...crop };
 }
 function aiInput(video, c) {
   if (c.w >= video.videoWidth - 1) return video;
@@ -1013,19 +1002,19 @@ function updateTracking(lm, video, now) {
     const cx = (Math.max(...xs) + Math.min(...xs)) / 2, cy = (Math.max(...ys) + Math.min(...ys)) / 2;
     const h = Math.max(bh * TRACK_MARGIN, bw * TRACK_MARGIN * H / W, H / MAX_ZOOM);
     const target = clampCrop({ h, x0: cx - (h * W / H) / 2, y0: cy - h / 2 }, video);
-    // The AI follows you from one picture to the next much better when its picture doesn't move under it,
-    // so its view stays still while you're well inside it, and moves in one step when needed. (The view on
-    // the screen still glides after you.)
-    const box = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
-    if (searching || !aiCrop || aiViewNeedsMove(aiCrop, box, target, video)) { aiCrop = target; debug.aiMoves = (debug.aiMoves || 0) + 1; }
+    const dt = lastFollow ? Math.min((now - lastFollow) / 1000, 1) : 0.066;
+    lastFollow = now;
     if (searching) { crop = target; searching = false; return; }      // found: jump straight to the sailor
+    // Glide after the sailor. The step depends on the time since the last check, not on the number of
+    // checks, so a slower phone (or the "Best" detection) keeps up just as well.
+    const k = 1 - Math.exp(-dt / TRACK_TIME);
     crop = clampCrop({
-      x0: crop.x0 + TRACK_SPEED * (target.x0 - crop.x0), y0: crop.y0 + TRACK_SPEED * (target.y0 - crop.y0),
-      h: crop.h + TRACK_SPEED * (target.h - crop.h),
+      x0: crop.x0 + k * (target.x0 - crop.x0), y0: crop.y0 + k * (target.y0 - crop.y0),
+      h: crop.h + k * (target.h - crop.h),
     }, video);
   } else if (now - lastSeen > 700) {
     // lost the sailor: search the picture in tiles, and slowly zoom the screen back out
-    searching = true; aiCrop = null;
+    searching = true; lastFollow = 0;
     const cx = crop.x0 + crop.w / 2, cy = crop.y0 + crop.h / 2, h = Math.min(H, crop.h * 1.08);
     crop = clampCrop({ h, x0: cx - (h * W / H) / 2, y0: cy - h / 2 }, video);
   }
@@ -1204,7 +1193,7 @@ async function startCamera() {
   video.srcObject = stream;
   await video.play();
   $("view").classList.toggle("mirror", camera === "user");
-  crop = null; aiCrop = null; searching = true; searchIdx = 0;
+  crop = null; searching = true; searchIdx = 0; lastFollow = 0;
   if (filming === "boat" && camera === "environment") await preferUltraWide();
 }
 // On your own boat you sit only 1 to 3 metres from the phone: the ultra-wide camera (0.5x) fits all of you in
@@ -1219,7 +1208,7 @@ async function preferUltraWide() {
     stream.getTracks().forEach((tr) => tr.stop());
     stream = s2;
     const video = $("video"); video.srcObject = stream; await video.play();
-    crop = null; aiCrop = null; debug.camera = uw.label;
+    crop = null; debug.camera = uw.label;
   } catch (e) { debug.errors.push("ultra wide: " + e); }
 }
 async function keepScreenOn() { try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {} }
@@ -1249,6 +1238,7 @@ $("startBtn").addEventListener("click", async () => {
   }
   setStatus("");
   coach = new Coach("medium");
+  Object.assign(framing, { seenSince: null, lostSince: null, found: false, saidLost: false, saidLostAt: -1e9 });
   samples = []; lastSample = -1; lastVideoTime = -1; smooth = null; heelNow = null;
   resetBoatLevel(); boat.turns = []; boat.rolls = []; lastM = null;
   tacks = new TackTracker(); $("clock").textContent = "0:00";
@@ -1351,6 +1341,7 @@ function detectStep(video, now) {
     }
     lastLm = lm; lastP = p; lastM = m && m.inBoat ? m : null;
     updateStats(m, p, t);
+    framingVoice(m, t);
   }
 }
 
@@ -1638,6 +1629,29 @@ async function openPast(id) {
   showVideo(s.hasVideo ? await loadVideo(s.id, s.chunks || 0, [], s.mime || "video/mp4") : null, s.hasVideo ? "" : "No video was saved for this session.");
 }
 recoverSessions().catch((e) => debug.errors.push("recover: " + e)).finally(listPast);
+
+// Phone on your boat: you can't look at the screen while you sail, so it tells you out loud when it has found
+// you, and when it has lost you for a while (the phone slipped, or it's pointing the wrong way).
+const FOUND_SECONDS = 1, LOST_SECONDS = 8, LOST_REPEAT_SECONDS = 60;
+const framing = { seenSince: null, lostSince: null, found: false, saidLost: false, saidLostAt: -1e9 };
+function framingVoice(m, t) {
+  if (filming !== "boat") return;
+  if (m) {
+    framing.lostSince = null;
+    if (framing.seenSince == null) framing.seenSince = t;
+    if ((!framing.found || framing.saidLost) && t - framing.seenSince >= FOUND_SECONDS) {
+      voice.speak(framing.found ? "I can see you again." : "I can see you.");
+      framing.found = true; framing.saidLost = false;
+    }
+    return;
+  }
+  framing.seenSince = null;
+  if (framing.lostSince == null) framing.lostSince = t;
+  if (t - framing.lostSince >= LOST_SECONDS && t - framing.saidLostAt >= LOST_REPEAT_SECONDS && !voice.busy()) {
+    voice.speak("I can't see you. Check the phone is pointing at you.");
+    framing.saidLostAt = t; framing.saidLost = true;
+  }
+}
 
 // the tip under the video (and in the recording), and the clock
 function updateStats(m, p, t) {
@@ -1975,9 +1989,9 @@ $("againBtn").addEventListener("click", () => { $("replay").pause(); $("copyStat
 
 // for testing
 Object.assign(debug, { houghMast, measure, TackTracker, tackMessage, tackLine, Coach, boat, rec, db, drawStats, statsRows,
-  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor });
-Object.defineProperty(debug, "aiCrop", { get: () => aiCrop });
+  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing });
 Object.defineProperty(debug, "searching", { get: () => searching, set: (v) => { searching = v; } });
+Object.defineProperty(debug, "view", { get: () => crop });
 Object.defineProperty(debug, "tacks", { get: () => tacks });
 Object.defineProperty(debug, "coach", { get: () => coach });
 Object.defineProperty(debug, "boatZero", { get: () => boatZero });
