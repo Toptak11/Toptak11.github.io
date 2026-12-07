@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0b2a3c">
+<meta name="apple-mobile-web-app-title" content="ILCA Coach">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
 <title>ILCA Coach</title>
 <style>
 /* Layout: phone-first. Coaching screen = big camera view (fills the screen when the phone is sideways)
@@ -58,6 +61,8 @@ button:disabled { opacity: .6; }
 .forecast .big { font-size: 1.7rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .forecast .small { color: #c9d7e0; }
 
+#offlineNote.ready::before { content: "✓ "; color: var(--good); font-weight: 800; }
+
 /* ---------- coaching screen ---------- */
 #coach { max-width: none; padding-block: 8px; gap: 10px; min-height: 100%; }
 .stage { position: relative; width: 100%; height: 62vh; min-height: 240px; background: #06141d; border-radius: 14px; overflow: hidden; }
@@ -102,6 +107,12 @@ th { color: var(--muted); font-weight: 600; font-size: .75rem; text-transform: u
   .panel .row button { min-height: 44px; font-size: .95rem; }
   #waterHelp { display: none; }
 }
+
+/* Stop needs a 1-second hold, so spray or a wet finger can't end the session by accident */
+.hold { position: relative; overflow: hidden; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: none; }
+.hold .fill { position: absolute; inset: 0; background: var(--mark); transform: scaleX(0); transform-origin: left; }
+.hold.holding .fill { transform: scaleX(1); transition: transform 1s linear; }
+.hold .lbl { position: relative; }
 
 /* recording light on the live view */
 .recdot { position: absolute; top: 10px; left: 10px; z-index: 2; background: rgba(6, 20, 29, .6); color: #fff; font-weight: 800;
@@ -188,6 +199,8 @@ pre { white-space: pre-wrap; background: var(--mist); border-radius: 12px; paddi
 
   <button class="go" id="startBtn">Start coaching</button>
   <p id="status" role="status"></p>
+  <p class="small" id="offlineNote" hidden></p>
+  <p class="small" id="homeTip" hidden>Tip: in Safari tap Share, then <b>Add to Home Screen</b>. It opens full screen like an app, and your iPhone won't clear your saved sessions after a week.</p>
 
   <div class="group" id="pastGroup" hidden>
     <h2>Watch a past session</h2>
@@ -238,6 +251,7 @@ pre { white-space: pre-wrap; background: var(--mist); border-radius: 12px; paddi
       <div class="stat"><div class="k">Wind</div><div class="v" id="sWind">–</div></div>
       <div class="stat"><div class="k">Water</div><div class="v" id="sWater">–</div></div>
       <div class="stat"><div class="k">Last tack</div><div class="v" id="sTack">–</div></div>
+      <div class="stat"><div class="k">Time</div><div class="v" id="sTime">0:00</div></div>
     </div>
     <div class="choices chips" id="windChoices2">
       <button data-wind="auto" aria-pressed="false">Auto</button>
@@ -247,7 +261,7 @@ pre { white-space: pre-wrap; background: var(--mist); border-radius: 12px; paddi
     </div>
     <div class="row">
       <button id="waterBtn">Check the water</button>
-      <button id="stopBtn" style="background:var(--water);color:var(--paper)">Stop</button>
+      <button id="stopBtn" class="hold" style="background:var(--water);color:var(--paper)" aria-label="Stop: press and hold for 1 second"><span class="fill"></span><span class="lbl">Hold to stop</span></button>
     </div>
     <p class="small" id="waterHelp">Check the water: point the camera at open water upwind for 4 seconds. Whitecaps show how strong the wind is.</p>
   </div>
@@ -388,6 +402,7 @@ const cap = (s) => s[0].toUpperCase() + s.slice(1);
 let fontCache = null;
 const appFont = () => (fontCache ??= getComputedStyle(document.documentElement).getPropertyValue("--font"));
 const debug = (window.coachDebug = { spoken: [], errors: [] });
+const pageOpened = Date.now();
 function setStatus(text, isError = false) { $("status").textContent = text; $("status").className = isError ? "error" : ""; }
 
 // 3D vectors
@@ -1034,6 +1049,48 @@ function showForecast() {
 loadForecast().then(showForecast).catch(() => { forecast = null; showForecast(); });
 
 // =====================================================================
+//  Works with no signal at sea. sw.js keeps the app on the phone; here we also save the AI files
+//  (about 19 MB) straight away, not only the first time you press Start, so the first time on the
+//  water already works without internet.
+// =====================================================================
+const PAGE_CACHE = "ilca-page-v1", AI_CACHE = "ilca-ai-v1";      // the same names as in sw.js
+async function getReadyOffline() {
+  if (!("serviceWorker" in navigator) || !window.caches) return;
+  const note = $("offlineNote");
+  const show = (text, ready = false) => { note.hidden = false; note.className = "small" + (ready ? " ready" : ""); note.textContent = text; };
+  try {
+    await navigator.serviceWorker.register("sw.js");
+    await navigator.serviceWorker.ready;
+    const { FilesetResolver } = await import(`${MP_URL}/vision_bundle.mjs`);
+    const files = await FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);     // picks the right AI engine for this phone
+    const urls = [`${MP_URL}/vision_bundle.mjs`, files.wasmLoaderPath, files.wasmBinaryPath, MODEL_URL];
+    const cache = await caches.open(AI_CACHE);
+    const missing = [];
+    for (const u of urls) if (!(await cache.match(u, { ignoreVary: true }))) missing.push(u);
+    if (missing.length) {
+      show("Saving the AI on this phone, so the coach works with no signal at sea...");
+      for (const u of missing) await cache.add(u);
+    }
+    // the app page itself is saved by sw.js when it starts: wait a moment for it
+    let page = null;
+    for (let i = 0; i < 20 && !page; i++) {
+      page = await (await caches.open(PAGE_CACHE)).match(new URL("./", location.href).href);
+      if (!page) await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!page) throw new Error("page not saved");
+    show("Ready to use offline. The coach works even with no signal at sea.", true);
+    debug.offline = true;
+  } catch (e) {
+    debug.errors.push("offline: " + e);
+    show("Open the app once with internet, so it can work with no signal later.");
+  }
+}
+getReadyOffline();
+// iPhone: from the Home Screen it opens full screen, and Safari won't clear its saved sessions after 7 days
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+if (isIOS && !navigator.standalone && !matchMedia("(display-mode: standalone)").matches) $("homeTip").hidden = false;
+
+// =====================================================================
 //  App
 // =====================================================================
 let filming = store.get("coach.mode", "boat");
@@ -1169,7 +1226,8 @@ $("startBtn").addEventListener("click", async () => {
   coach = new Coach("medium");
   samples = []; lastSample = -1; lastVideoTime = -1; smooth = null; heelNow = null; waterCheck = null;
   resetBoatLevel(); boat.turns = []; boat.rolls = []; lastM = null;
-  tacks = new TackTracker(); $("sTack").textContent = "–";
+  tacks = new TackTracker(); $("sTack").textContent = "–"; $("sTime").textContent = "0:00";
+  lastAutosave = 0; holdEnd();
   $("sWater").textContent = "–";
   sessionId = Date.now(); sessionEvents = [];
   startTime = performance.now();
@@ -1216,6 +1274,7 @@ function loop() {
       detectStep(video, now);
     }
     render(video);
+    if ((now - startTime) / 1000 - lastAutosave >= AUTOSAVE_SECONDS) autosave();
     if (rec.on && now - rec.lastDraw >= 50) {
       rec.lastDraw = now;
       const t = (now - startTime) / 1000;
@@ -1452,7 +1511,9 @@ function startRecording(sid) {
     }
     rec.ctx.fillStyle = "#06141d"; rec.ctx.fillRect(0, 0, rec.canvas.width, rec.canvas.height);
     const stream = rec.canvas.captureStream(20);
-    rec.recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1500000 });
+    // a keyframe every 3 s: some browsers (Chrome's MP4) only hand over a piece of video at a keyframe, and
+    // without this they keep the whole video in memory until Stop (no 3-second saves, nothing to recover)
+    rec.recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1500000, videoKeyFrameIntervalDuration: 3000 });
     rec.mime = mime.split(";")[0]; rec.sid = sid; rec.n = 0; rec.saving = []; rec.memory = [];
     rec.recorder.ondataavailable = (e) => {
       if (!e.data || !e.data.size) return;
@@ -1533,6 +1594,7 @@ const db = {
   get(name, key) { return this.run(name, "readonly", (st) => st.get(key)); },
   all(name) { return this.run(name, "readonly", (st) => st.getAll()); },
   del(name, key) { return this.run(name, "readwrite", (st) => st.delete(key)); },
+  keys(name, range) { return this.run(name, "readonly", (st) => st.getAllKeys(range)); },
 };
 const KEEP_VIDEOS = 6, KEEP_SESSIONS = 30;
 async function pruneSessions() {
@@ -1554,7 +1616,8 @@ async function listPast() {
     const li = document.createElement("li"), b = document.createElement("button");
     const d = new Date(s.date);
     const left = document.createElement("span");
-    left.textContent = `${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })} · ${s.score}% good form`;
+    left.textContent = `${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })} · ${s.score}% good form` +
+      (s.recovered ? " · saved when the app closed" : "");
     const right = document.createElement("span"); right.className = "when";
     right.textContent = s.hasVideo ? "Watch ▶" : "Results";
     b.append(left, right);
@@ -1569,7 +1632,7 @@ async function openPast(id) {
   showSummary(s);
   showVideo(s.hasVideo ? await loadVideo(s.id, s.chunks || 0, [], s.mime || "video/mp4") : null, s.hasVideo ? "" : "No video was saved for this session.");
 }
-listPast();
+recoverSessions().catch((e) => debug.errors.push("recover: " + e)).finally(listPast);
 
 function updateStats(m, p, t) {
   const tipEl = $("tip");
@@ -1600,16 +1663,28 @@ function updateStats(m, p, t) {
   const holding = coach.holdSince == null ? 0 : t - coach.holdSince;
   $("sHold").textContent = `${Math.round(holding)}s · ${Math.round(coach.longestHold)}s`;
   $("sWind").textContent = cap(coach.wind) + (coach.knots != null ? ` ${Math.round(coach.knots)}` : "");
+  $("sTime").textContent = clock(t);
 }
 
-$("stopBtn").addEventListener("click", stopSession);
-async function stopSession() {
-  if (!running) return;
-  running = false;
-  try { speechSynthesis.cancel(); } catch {}
-  const videoReady = stopRecording();
-  stream?.getTracks().forEach((tr) => tr.stop());
-  try { wakeLock?.release(); } catch {}
+// Stop needs a 1-second hold: spray or a wet finger brushing the screen shouldn't end the session.
+// (A keyboard or screen reader "click" still stops straight away.)
+const HOLD_TO_STOP_MS = 1000;
+let holdTimer = 0;
+function holdStart(e) {
+  if (e.button > 0) return;
+  e.preventDefault();
+  $("stopBtn").classList.add("holding");
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(() => { holdEnd(); stopSession(); }, HOLD_TO_STOP_MS);
+}
+function holdEnd() { clearTimeout(holdTimer); $("stopBtn").classList.remove("holding"); }
+$("stopBtn").addEventListener("pointerdown", holdStart);
+for (const ev of ["pointerup", "pointerleave", "pointercancel"]) $("stopBtn").addEventListener(ev, holdEnd);
+$("stopBtn").addEventListener("click", (e) => { if (e.detail === 0) stopSession(); });
+$("stopBtn").addEventListener("contextmenu", (e) => e.preventDefault());
+
+// Everything about the session so far: used when you press Stop, and for the save every 15 seconds
+function buildSession() {
   const lines = [
     `Date: ${new Date().toLocaleString()}`,
     `Time in the boat: ${(coach.timeInBoat / 60).toFixed(1)} minutes`,
@@ -1641,28 +1716,76 @@ async function stopSession() {
   if (heels.length) lines.push(`Boat heel: average ${Math.round(mean(heels))}°, flat (under ${HEEL_HIKE_MORE}°) ${Math.round((100 * heels.filter((v) => v <= HEEL_HIKE_MORE && v >= -HEEL_COME_IN).length) / heels.length)}% of the time`);
   lines.push(...PRIORITY.filter((k) => coach.counts[k]).map((k) => `"${TIPS[k]}" x${coach.counts[k]}`));
   if (coach.counts.hike || coach.counts.heel_hike) lines.push("Did you know? In a study of Laser sailors, hiking less hard cost up to 1.7 km/h and 6 degrees of pointing.");
-  const session = {
+  const recording = rec.sid === sessionId;
+  return {
     id: sessionId, date: new Date().toISOString(), score: Math.round(coach.score()), lines,
     samples: samples.slice(), events: sessionEvents.slice(), tacks: tacks ? tacks.tacks.slice() : [],
-    problemTime: { ...coach.problemTime }, timeInBoat: coach.timeInBoat, recStartT: rec.startT,
-    hasVideo: false, chunks: 0, mime: rec.mime,
+    problemTime: { ...coach.problemTime }, timeInBoat: coach.timeInBoat, recStartT: recording ? rec.startT : 0,
+    hasVideo: false, chunks: 0, mime: recording ? rec.mime : "",
+    // one row of "Your progress"
+    summary: { minutes: +(coach.timeInBoat / 60).toFixed(1), hold: Math.round(coach.longestHold), tacks: tt.length,
+      avgTack: avgTack == null ? null : +avgTack.toFixed(1), wind: coach.wind },
   };
+}
+const historyEntry = (s) => ({ date: s.date, good: s.score, ...s.summary });
+
+// While you sail, the session is saved every 15 seconds (and whenever the app goes into the background).
+// If the phone closes the app (low memory, a call, flat battery) before you press Stop, nothing is lost:
+// the session and its video show up under "Watch a past session" next time.
+const AUTOSAVE_SECONDS = 15;
+let lastAutosave = 0;
+async function autosave() {
+  if (!running || !coach) return;
+  lastAutosave = sessionT();
+  const recording = rec.sid === sessionId && rec.n > 0;
+  if (coach.timeInBoat < 5 && !recording) return;               // nothing worth keeping yet
+  const s = { ...buildSession(), unfinished: true, hasVideo: recording, chunks: recording ? rec.n : 0 };
+  try { await db.put("sessions", s); debug.autosaves = (debug.autosaves || 0) + 1; }
+  catch (e) { debug.errors.push("autosave: " + e); }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") autosave(); });
+window.addEventListener("pagehide", () => autosave());
+
+// Sessions the app was closed in the middle of: finish them off so they can be watched
+async function recoverSessions() {
+  const all = await db.all("sessions");
+  for (const s of all.filter((x) => x.unfinished && x.id < pageOpened)) {
+    const keys = await db.keys("chunks", IDBKeyRange.bound([s.id, 0], [s.id, Infinity]));
+    const n = keys.length ? Math.max(...keys.map((k) => k[1])) + 1 : 0;
+    Object.assign(s, { unfinished: false, recovered: true, chunks: n, hasVideo: n > 0 });
+    s.lines = [...(s.lines || []), "", "The app was closed before you pressed Stop. This is everything saved up to then."];
+    if (s.timeInBoat >= 5 && s.summary) saveHistory(historyEntry(s));
+    await db.put("sessions", s);
+  }
+  // video pieces with no session (the app was closed in its first seconds): free the space
+  const ids = new Set(all.map((s) => s.id));
+  const orphans = new Set((await db.keys("chunks")).map((k) => k[0]).filter((id) => !ids.has(id) && id < pageOpened));
+  for (const id of orphans) await db.del("chunks", IDBKeyRange.bound([id, 0], [id, Infinity]));
+  debug.recovered = all.filter((x) => x.recovered).length;
+}
+
+async function stopSession() {
+  if (!running) return;
+  running = false;
+  try { speechSynthesis.cancel(); } catch {}
+  const videoReady = stopRecording();
+  stream?.getTracks().forEach((tr) => tr.stop());
+  try { wakeLock?.release(); } catch {}
+  const session = buildSession();
   $("coach").hidden = true; $("summary").hidden = false;
   window.scrollTo(0, 0);
   showSummary(session);
   showVideo(null, rec.recorder && rec.sid === sessionId && !rec.failed ? "Saving the video..." : rec.failed || "Recording was off for this session.");
-  if (coach.timeInBoat >= 5) saveHistory({
-    date: session.date, minutes: +(coach.timeInBoat / 60).toFixed(1), good: session.score,
-    hold: Math.round(coach.longestHold), tacks: tt.length, avgTack: avgTack == null ? null : +avgTack.toFixed(1), wind: coach.wind,
-  });
+  if (coach.timeInBoat >= 5) saveHistory(historyEntry(session));
   showHistory();
   let blob = null;
   try { blob = await videoReady; } catch (e) { debug.errors.push("video: " + e); }
   if (blob) { session.hasVideo = true; session.chunks = rec.n; session.mime = blob.type; }
   if (replay.session === session) showVideo(blob, blob ? "" : (rec.failed || (rec.sid === sessionId ? "The video couldn't be saved on this phone." : "Recording was off for this session.")));
-  if (blob || coach.timeInBoat >= 5) {
-    try { await db.put("sessions", session); await pruneSessions(); } catch (e) { debug.errors.push("save session: " + e); }
-  }
+  try {
+    if (blob || coach.timeInBoat >= 5) { await db.put("sessions", session); await pruneSessions(); }
+    else await db.del("sessions", session.id);                  // too short to keep (a 15-second save may have stored it)
+  } catch (e) { debug.errors.push("save session: " + e); }
   listPast();
 }
 
@@ -1870,8 +1993,10 @@ $("saveBtn").addEventListener("click", () => {
 $("againBtn").addEventListener("click", () => { $("replay").pause(); $("summary").hidden = true; $("setup").hidden = false; window.scrollTo(0, 0); });
 
 // for testing
-Object.assign(debug, { houghMast, whitecapPercent, waterLevel, measure, TackTracker, tackMessage, tackLine, Coach, boat, rec, db, drawStats, statsRows });
+Object.assign(debug, { houghMast, whitecapPercent, waterLevel, measure, TackTracker, tackMessage, tackLine, Coach, boat, rec, db, drawStats, statsRows,
+  autosave, recoverSessions, buildSession, stopSession });
 Object.defineProperty(debug, "tacks", { get: () => tacks });
+Object.defineProperty(debug, "coach", { get: () => coach });
 Object.defineProperty(debug, "boatZero", { get: () => boatZero });
 </script>
 </body>
