@@ -102,6 +102,15 @@ summary .small { font-weight: 500; margin-left: auto; text-align: right; }
 /* Stop sits on the video, top right */
 .hold.onvideo { position: absolute; top: 10px; right: 10px; z-index: 3; min-height: 56px; padding: 0 20px; border-radius: 28px;
   background: rgba(6, 20, 29, .72); color: #fff; border: 2px solid rgba(255, 255, 255, .85); font-size: 1rem; }
+/* Dark screen while you sail (phone on your boat, back camera: the screen faces away from you).
+   A black screen uses much less power on most phones and keeps them cooler in the sun. */
+#darkNote { display: none; position: absolute; inset: 0; z-index: 1; align-items: center; justify-content: center;
+  padding: 80px 24px 120px; text-align: center; color: #8aa0ae; font-size: 1.05rem; line-height: 1.4; }
+body.asleep { background: #000; }
+body.asleep .stage { background: #000; }
+body.asleep #view { visibility: hidden; }
+body.asleep #darkNote { display: flex; }
+body.asleep #tip { background: none; z-index: 2; }
 @media (orientation: landscape) and (max-height: 560px) {
   #coach { padding-block: 6px; }
   #tip { font-size: 1.7rem; }
@@ -234,6 +243,7 @@ summary .small { font-weight: 500; margin-left: auto; text-align: right; }
         </div>
         <label class="check"><input type="checkbox" id="numbersBox" checked> Show my numbers on the video</label>
         <label class="check"><input type="checkbox" id="recordBox" checked> Record a video with the tips on it</label>
+        <label class="check" id="darkRow"><input type="checkbox" id="darkBox" checked> Dark screen while I sail (saves battery, keeps the phone cooler)</label>
       </div>
     </details>
   </div>
@@ -253,6 +263,7 @@ summary .small { font-weight: 500; margin-left: auto; text-align: right; }
     <video id="video" playsinline muted autoplay></video>
     <canvas id="view"></canvas>
     <div class="pill" id="clock">0:00</div>
+    <div id="darkNote">Screen off to save battery.<br>Coaching carries on. Tap to see the camera.</div>
     <button id="stopBtn" class="hold onvideo" aria-label="Stop: press and hold for 1 second"><span class="fill"></span><span class="lbl">Hold to stop</span></button>
     <div id="tip" aria-live="polite">Getting ready...</div>
   </div>
@@ -407,7 +418,7 @@ const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const allOn = () => Object.fromEntries(CHECKS.map((c) => [c, true]));
 const pref = {
   talk: store.get("coach.talk", "normal"), strict: store.get("coach.strict", "normal"), detect: store.get("coach.detect", "standard"),
-  numbers: store.get("coach.numbers", "1") === "1",
+  numbers: store.get("coach.numbers", "1") === "1", dark: store.get("coach.dark", "1") === "1",
   checks: (() => { try { return { ...allOn(), ...JSON.parse(store.get("coach.checks", "{}")) }; } catch { return allOn(); } })(),
 };
 const talk = () => TALK[pref.talk] || TALK.normal;
@@ -1114,7 +1125,8 @@ function showSettings() {
   pressOne("strictChoices", "strict", pref.strict);
   pressOne("detectChoices", "detect", pref.detect);
   for (const box of $("checkList").querySelectorAll("input")) box.checked = pref.checks[box.dataset.check] !== false;
-  $("numbersBox").checked = pref.numbers;
+  $("numbersBox").checked = pref.numbers; $("darkBox").checked = pref.dark;
+  $("darkRow").hidden = !(filming === "boat" && camera === "environment");      // only when the screen faces away from you
   $("howBoat").hidden = filming !== "boat"; $("howCoach").hidden = filming === "boat";
   const d = strictness().hike;
   $("strictNote").textContent = `Hike ${25 + d}°+ in medium wind, ${45 + d}°+ in strong wind.` +
@@ -1133,6 +1145,7 @@ $("recordBox").checked = store.get("coach.record", "1") === "1";
 showSettings();
 $("recordBox").addEventListener("change", () => { store.set("coach.record", $("recordBox").checked ? "1" : "0"); showSettings(); });
 $("numbersBox").addEventListener("change", () => { pref.numbers = $("numbersBox").checked; store.set("coach.numbers", pref.numbers ? "1" : "0"); });
+$("darkBox").addEventListener("change", () => { pref.dark = $("darkBox").checked; store.set("coach.dark", pref.dark ? "1" : "0"); });
 $("checkList").addEventListener("change", (e) => {
   if (!e.target.dataset.check) return;
   pref.checks[e.target.dataset.check] = e.target.checked;
@@ -1239,6 +1252,7 @@ $("startBtn").addEventListener("click", async () => {
   setStatus("");
   coach = new Coach("medium");
   Object.assign(framing, { seenSince: null, lostSince: null, found: false, saidLost: false, saidLostAt: -1e9 });
+  awakeSince = performance.now(); lastRender = 0;
   samples = []; lastSample = -1; lastVideoTime = -1; smooth = null; heelNow = null;
   resetBoatLevel(); boat.turns = []; boat.rolls = []; lastM = null;
   tacks = new TackTracker(); $("clock").textContent = "0:00";
@@ -1257,6 +1271,24 @@ $("startBtn").addEventListener("click", async () => {
   $("startBtn").disabled = false;
 });
 
+// The screen is redrawn up to 30 times a second (the camera gives about 30 pictures a second, so more
+// would only use battery).
+const RENDER_EVERY_MS = 30;
+let lastRender = 0;
+// Dark screen: on your boat with the back camera nobody can see the screen, so once the app has found you
+// it goes black after 20 seconds. It shows the camera again when you tap it, and when it loses you
+// (so you can point the phone at you again). The clock, Stop and the tip stay on the screen.
+const AWAKE_SECONDS = 20;
+let awakeSince = 0, asleep = false;
+function wakeScreen() { awakeSince = performance.now(); updateSleep(awakeSince); }
+function updateSleep(now) {
+  const want = running && pref.dark && filming === "boat" && camera === "environment" &&
+    framing.found && !framing.saidLost && now - awakeSince >= AWAKE_SECONDS * 1000;
+  if (want !== asleep) { asleep = want; document.body.classList.toggle("asleep", asleep); if (!asleep) lastRender = 0; }
+  return asleep;
+}
+$("stage").addEventListener("pointerdown", (e) => { if (running && !e.target.closest("#stopBtn")) wakeScreen(); });
+
 function loop() {
   if (!running) return;
   checkHold();
@@ -1266,7 +1298,7 @@ function loop() {
       lastDetect = now; lastVideoTime = video.currentTime;
       detectStep(video, now);
     }
-    render(video);
+    if (!updateSleep(now) && now - lastRender >= RENDER_EVERY_MS) { lastRender = now; render(video); }
     if ((now - startTime) / 1000 - lastAutosave >= AUTOSAVE_SECONDS) autosave();
     if (rec.on && now - rec.lastDraw >= 50) {
       rec.lastDraw = now;
@@ -1469,6 +1501,7 @@ function render(video) {
   if (!cw || !ch) return;
   if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
   drawScene(ctx, 0, 0, cw, ch, video);
+  debug.renders = (debug.renders || 0) + 1;
   const w = Math.round(Math.min(200 * dpr, cw * 0.42, ch * 0.45)), gx = 10 * dpr, gy = 44 * dpr;
   ctx.save();
   if (camera === "user") { ctx.translate(cw, 0); ctx.scale(-1, 1); }              // the view is mirrored: keep the words readable
@@ -1641,7 +1674,7 @@ function framingVoice(m, t) {
     if (framing.seenSince == null) framing.seenSince = t;
     if ((!framing.found || framing.saidLost) && t - framing.seenSince >= FOUND_SECONDS) {
       voice.speak(framing.found ? "I can see you again." : "I can see you.");
-      framing.found = true; framing.saidLost = false;
+      framing.found = true; framing.saidLost = false; wakeScreen();
     }
     return;
   }
@@ -1770,7 +1803,7 @@ async function recoverSessions() {
 
 async function stopSession() {
   if (!running) return;
-  running = false;
+  running = false; updateSleep(0);
   try { speechSynthesis.cancel(); } catch {}
   const videoReady = stopRecording();
   stream?.getTracks().forEach((tr) => tr.stop());
@@ -1992,6 +2025,7 @@ Object.assign(debug, { houghMast, measure, TackTracker, tackMessage, tackLine, C
   autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing });
 Object.defineProperty(debug, "searching", { get: () => searching, set: (v) => { searching = v; } });
 Object.defineProperty(debug, "view", { get: () => crop });
+Object.defineProperty(debug, "awakeSince", { get: () => awakeSince, set: (v) => { awakeSince = v; } });
 Object.defineProperty(debug, "tacks", { get: () => tacks });
 Object.defineProperty(debug, "coach", { get: () => coach });
 Object.defineProperty(debug, "boatZero", { get: () => boatZero });
