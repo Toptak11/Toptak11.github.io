@@ -151,6 +151,12 @@ body.asleep #tip { background: none; z-index: 2; }
 .moments button.now { background: var(--ink); color: var(--paper); }
 .moments button.now .tm { color: #c9d7e0; }
 #chart { width: 100%; height: 200px; background: var(--soft); border-radius: 14px; }
+/* map of the track: white like the page, so the light (slow) end of the speed colours still shows */
+#trackMap { width: 100%; aspect-ratio: 1 / 1; max-height: 460px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; display: block; cursor: pointer; }
+.trackkey { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.trackkey .ramp { width: 90px; height: 8px; border-radius: 4px; background: linear-gradient(90deg, #84b9f3, #338ced, #0e3d7e); }
+.trackkey .tackdot { width: 10px; height: 10px; border-radius: 50%; background: var(--mark); box-shadow: 0 0 0 2px var(--paper), 0 0 0 3px var(--line); margin-left: 8px; }
+.insight { font-weight: 700; margin-top: 8px; }
 .end { display: flex; flex-direction: column; gap: 6px; }
 @media (prefers-reduced-motion: no-preference) { button { transition: transform .08s; } button:active { transform: scale(0.98); } }
 </style>
@@ -182,7 +188,7 @@ body.asleep #tip { background: none; z-index: 2; }
             <button data-mode="boat" aria-pressed="true">Phone on my boat</button>
             <button data-mode="coach" aria-pressed="false">A coach</button>
           </div>
-          <p class="small" id="howBoat">Waterproof case, phone sideways, in the middle of the boat, pointing along the boat at you: on the mast under the boom facing back, or on the back deck facing forward. Keep the boat flat for 3 seconds after you press Start.</p>
+          <p class="small" id="howBoat">Waterproof case, phone sideways, in the middle of the boat, pointing along the boat at you: on the mast under the boom facing back, or on the back deck facing forward. Keep the boat flat for 3 seconds after you press Start. Allow location too: the GPS measures your speed and draws your track.</p>
           <p class="small" id="howCoach" hidden>Hold the phone sideways and level, 10 to 15 metres away. Filming from behind or in front of the boat also measures the boat's heel. Training only: outside help isn't allowed in races.</p>
         </div>
         <div class="field">
@@ -230,6 +236,7 @@ body.asleep #tip { background: none; z-index: 2; }
             <label class="check"><input type="checkbox" data-check="rule42" checked> Rule 42</label>
             <label class="check"><input type="checkbox" data-check="tired" checked> Getting tired</label>
             <label class="check"><input type="checkbox" data-check="praise" checked> Praise</label>
+            <label class="check"><input type="checkbox" data-check="speed" checked> Speed and wind shifts</label>
           </div>
         </div>
         <div class="field">
@@ -287,6 +294,13 @@ body.asleep #tip { background: none; z-index: 2; }
         <div class="scorebox"><span class="score" id="rScore">0%</span><span>good form</span><span class="small" id="rCompare"></span></div>
         <p class="facts" id="rFacts"></p>
       </div>
+      <div id="trackBox" hidden>
+        <h2>Your track</h2>
+        <canvas id="trackMap" aria-label="Map of where you sailed, coloured by speed. Tap it to see that moment in the video."></canvas>
+        <div class="trackkey" id="trackKey"></div>
+        <p class="insight" id="formSpeed"></p>
+        <p class="small" id="trackNote"></p>
+      </div>
       <div>
         <h2>Work on these first</h2>
         <ul class="fixlist" id="fixList"></ul>
@@ -307,6 +321,8 @@ body.asleep #tip { background: none; z-index: 2; }
   <div class="end">
     <button class="go" id="againBtn">Done</button>
     <button class="link" id="copyBtn">Copy results</button>
+    <button class="link" id="gpxBtn" hidden>Download the track (GPX: opens in Google Earth and sailing apps)</button>
+    <button class="link" id="dataBtn">Download all the data (to train the AI)</button>
     <p id="copyStatus" role="status" class="small"></p>
   </div>
 </main>
@@ -362,7 +378,7 @@ const STRICT = {
   strict: { hike: 5,   heel: -2, knee: 5,   wait: 0.7 },
 };
 // Settings > Coach me on: which switch each tip belongs to
-const CHECKS = ["hiking", "tacks", "legs", "head", "rule42", "tired", "praise"];
+const CHECKS = ["hiking", "tacks", "legs", "head", "rule42", "tired", "praise", "speed"];
 const CHECK_OF = { rocking: "rule42", pumping: "rule42", heel_hike: "hiking", ease: "hiking", hike: "hiking", come_in: "hiking",
   light_over: "hiking", too_much: "hiking", light_heel: "hiking", still: "hiking", legs: "legs", head: "head" };
 // Rule 42 pumping: the sheet hand pulling in and out this much (metres), this many times, within 3 seconds
@@ -522,6 +538,255 @@ async function startMotion() {
 const phoneRoll = () => deg(Math.atan2(-motion.down.x, motion.down.y));
 
 // =====================================================================
+//  GPS: the boat's speed, its course, and the track it sails (live tracking).
+//  Only with the phone on your boat: when a coach films, the GPS would measure the coach's boat.
+// =====================================================================
+const KNOTS = 1.94384;               // metres per second -> knots
+const GPS_WORST_M = 25;              // ignore positions less accurate than this (metres)
+const GPS_LOST_SECONDS = 10;         // no good position for this long: speed unknown
+const MOVING_KN = 1.5;               // slower than this the course means nothing (drifting, in irons)
+const TRACK_MAX = 20000;             // about 5 hours, one point a second
+// A track point: [time (s), latitude, longitude, speed (kn), course (degrees, null when slow), accuracy (m)].
+// The track keeps the GPS's own speed; only the number on the screen is smoothed (smoothing would hide
+// part of the slow-down in a tack).
+const gps = { watch: null, track: [], speed: null, cog: null, at: -1e9, denied: false, anchor: null, lastFix: null };
+const norm180 = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
+const median = (xs) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[s.length >> 1]; };
+const trackBetween = (track, a, b) => track.filter((p) => p[0] >= a && p[0] <= b);
+// metres east (x) and north (y) from a to b. Treats the earth as flat: fine over a few kilometres.
+function metres(a, b) {
+  const k = Math.PI / 180, R = 6371000;
+  return { x: (b.lon - a.lon) * k * R * Math.cos(((a.lat + b.lat) / 2) * k), y: (b.lat - a.lat) * k * R };
+}
+// the average of some directions (350° and 10° average to 0°, not 180°); null if they point all over the place
+function meanDir(degs, minAgree = 0.7) {
+  if (!degs.length) return null;
+  let s = 0, c = 0;
+  for (const d of degs) { s += Math.sin(rad(d)); c += Math.cos(rad(d)); }
+  if (Math.hypot(s, c) / degs.length < minAgree) return null;
+  return (deg(Math.atan2(s, c)) + 360) % 360;
+}
+const compass = (d) => COMPASS[Math.round((((d % 360) + 360) % 360) / 22.5) % 16];
+
+function startGps() {
+  stopGps(false);
+  Object.assign(gps, { track: [], speed: null, cog: null, at: -1e9, denied: false, anchor: null, lastFix: null });
+  if (filming !== "boat" || !navigator.geolocation) return;
+  try {
+    gps.watch = navigator.geolocation.watchPosition((pos) => {
+      const c = pos.coords;
+      if (running) addFix(sessionT(), c.latitude, c.longitude, c.speed, c.heading, c.accuracy);
+    }, (e) => {
+      debug.errors.push("gps: " + e.message);
+      if (e.code === 1 && !gps.denied) {
+        gps.denied = true;
+        if (running && coach) coach.say("Location is off, so I can't measure your speed.", "info");
+      }
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+  } catch (e) { debug.errors.push("gps: " + e); }
+}
+function stopGps(remember = true) {
+  if (gps.watch != null) { try { navigator.geolocation.clearWatch(gps.watch); } catch {} }
+  gps.watch = null;
+  if (remember && gps.lastFix) store.set("coach.spot", JSON.stringify(gps.lastFix));   // next time, the forecast is for here
+}
+// one position from the GPS. Phones give speed and course themselves (from the Doppler effect: more
+// accurate than comparing positions). If one doesn't, work them out from where the boat was 2 seconds ago.
+function addFix(t, lat, lon, speedMs, heading, acc) {
+  if (!(acc <= GPS_WORST_M)) return;
+  const here = { lat, lon, t };
+  let kn = Number.isFinite(speedMs) && speedMs >= 0 ? speedMs * KNOTS : null;
+  let cog = Number.isFinite(heading) && heading >= 0 && kn != null && kn >= MOVING_KN ? heading : null;
+  const a = gps.anchor;
+  if ((kn == null || cog == null) && a && t - a.t >= 2) {
+    const d = metres(a, here), dist = Math.hypot(d.x, d.y);
+    if (kn == null) kn = (dist / (t - a.t)) * KNOTS;
+    if (cog == null && kn >= MOVING_KN) cog = (deg(Math.atan2(d.x, d.y)) + 360) % 360;
+  }
+  if (!a || t - a.t >= 2) gps.anchor = here;
+  if (kn == null) return;
+  gps.speed = gps.speed == null || t - gps.at > GPS_LOST_SECONDS ? kn : gps.speed + 0.5 * (kn - gps.speed);
+  gps.cog = cog; gps.at = t; gps.lastFix = { lat: +lat.toFixed(4), lon: +lon.toFixed(4) };
+  gps.track.push([+t.toFixed(1), +lat.toFixed(6), +lon.toFixed(6), +kn.toFixed(2), cog == null ? null : Math.round(cog), Math.round(acc)]);
+  if (gps.track.length > TRACK_MAX) gps.track.shift();
+  if (running && coach) gpsCoach(t);
+}
+const speedNow = () => (gps.speed != null && sessionT() - gps.at <= GPS_LOST_SECONDS ? gps.speed : null);
+
+// Which way the wind blows FROM, in degrees. First guess: today's forecast. Better: half-way between your
+// two courses each time you tack (for a gybe that half-way line points away from the wind instead).
+const trueWind = { from: null, source: "", est: [] };
+function learnWind(w) {
+  if (trueWind.from != null && Math.abs(norm180(w - trueWind.from)) > 90) w = (w + 180) % 360;   // it was a gybe
+  trueWind.est.push(w);
+  if (trueWind.est.length > 3) trueWind.est.shift();                 // the last 3 tacks: the wind changes
+  trueWind.from = meanDir(trueWind.est, 0) ?? w; trueWind.source = "your tacks";
+}
+
+// Each tack, from the GPS: your speed just before it, the slowest you went, and how long until you were
+// back to 90% of your speed. (A tack that keeps more speed is a better tack, whatever it looks like.)
+const TACK_BACK = 0.9, TACK_SPEED_WAIT = 20;
+function tackSpeed(k, track, now) {
+  const leave = k.t - k.cross, arrive = k.t;
+  const before = trackBetween(track, leave - 6, leave - 1).map((p) => p[3]);
+  if (before.length < 2) return false;
+  const v0 = mean(before);
+  if (v0 < MOVING_KN + 0.5) return false;                            // drifting: nothing to compare
+  const i0 = track.findIndex((p) => p[0] >= leave - 1);
+  if (i0 < 0 || track[i0][0] > Math.min(now, arrive + 6)) return false;
+  // the slowest moment: each point averaged with its neighbours, so one jumpy reading doesn't count
+  let low = null;
+  for (let i = i0; i < track.length && track[i][0] <= Math.min(now, arrive + 6); i++) {
+    const kn = mean(track.slice(Math.max(0, i - 1), i + 2).map((p) => p[3]));
+    if (!low || kn < low[3]) low = [track[i][0], 0, 0, kn];
+  }
+  k.speedBefore = +v0.toFixed(1);
+  k.kept = Math.min(100, Math.round((100 * low[3]) / v0));
+  const back = track.find((p) => p[0] >= Math.max(low[0], arrive) && p[3] >= TACK_BACK * v0);
+  k.recover = back ? +(back[0] - arrive).toFixed(1) : null;
+  return !!back;
+}
+// The wind from one tack: half-way between the steady course before it and after it
+function tackWind(k, track) {
+  const leave = k.t - k.cross, arrive = k.t;
+  const steady = (a, b) => {
+    const cs = trackBetween(track, a, b).filter((p) => p[4] != null && p[3] >= MOVING_KN).map((p) => p[4]);
+    return cs.length >= 4 ? meanDir(cs) : null;
+  };
+  const a = steady(leave - 12, leave - 2), b = steady(arrive + 4, arrive + 12);
+  if (a == null || b == null) return null;
+  const turn = norm180(b - a);
+  if (Math.abs(turn) < 60 || Math.abs(turn) > 130) return null;      // not a clean turn between two straight courses
+  k.courses = [Math.round(a), Math.round(b)];
+  return (a + turn / 2 + 360) % 360;
+}
+// A tack waits here until the boat is back up to speed, then its numbers are final
+function finishTack(k, t) {
+  if (!k.speedDone) {
+    const back = tackSpeed(k, gps.track, t);
+    if ((back && t >= k.t + 6) || t >= k.t + TACK_SPEED_WAIT) {
+      k.speedDone = true;
+      const ev = sessionEvents.find((e) => e.kind === "tack" && e.tackT === k.t);
+      if (ev) ev.line = tackLine(k);                                  // the review screen shows the final numbers
+    }
+  }
+  if (!k.windDone && t >= k.t + 12) {
+    k.windDone = true;
+    const w = tackWind(k, gps.track);
+    if (w != null) learnWind(w);
+  }
+  if (k.speedDone && k.windDone) k.gpsDone = true;
+}
+
+// Wind shifts. Upwind you steer by the wind, so when the wind swings, your course swings with it.
+// Further from the wind than usual on this tack = a header (a good time to tack). Closer = a lift (stay on
+// it). Closer AND slower = pinching. (The same idea as the "shift" compasses racing sailors use, from GPS.)
+const SHIFT_DEGREES = 8;             // this much different from your usual course on this tack...
+const SHIFT_SECONDS = 15;            // ...on average over this long
+const SHIFT_MEMORY = 300;            // "usual" = the middle value of the last 5 minutes on this tack
+const SHIFT_HOLD = 10;               // ...and still there this many seconds later (real shifts last minutes, wobbles don't)
+const SHIFT_GAP = 90;                // seconds before the same call again
+const UPWIND_MAX = 70;               // more than this many degrees off the wind isn't upwind
+const SHIFT_TIPS = {
+  header: (d) => `Header, about ${d} degrees. Good time to tack.`,
+  lift: (d) => `Lift, about ${d} degrees. Stay on this tack.`,
+  pinch: () => "You're pinching. Bear away a little for speed.",
+};
+class ShiftWatch {
+  constructor() { this.pts = []; this.side = 0; this.sideSince = 0; this.said = {}; this.lastAny = -1e9; this.count = { header: 0, lift: 0, pinch: 0 }; this.cond = null; }
+  // what has been happening for the last SHIFT_HOLD seconds: { kind: "header" | "lift" | "pinch", deg } or null
+  check(t, kn, cog) {
+    const now = this.now(t, kn, cog);
+    if (!now) { this.cond = null; return null; }
+    if (!this.cond || this.cond.kind !== now.kind) this.cond = { kind: now.kind, since: t };
+    return t - this.cond.since >= SHIFT_HOLD ? now : null;
+  }
+  now(t, kn, cog) {
+    if (trueWind.from == null || kn == null || cog == null || kn < MOVING_KN) return null;
+    const rel = norm180(trueWind.from - cog), side = rel >= 0 ? 1 : -1;
+    if (Math.abs(rel) > UPWIND_MAX || Math.abs(rel) < 25) return null;   // reaching or running, or turning through the wind
+    if (side !== this.side) { this.side = side; this.sideSince = t; }
+    if (t - this.sideSince >= 5) this.pts.push([t, side, cog, kn]);   // (not while the tack is still finishing)
+    while (this.pts.length && t - this.pts[0][0] > SHIFT_MEMORY) this.pts.shift();
+    if (t - this.sideSince < SHIFT_SECONDS + 10) return null;          // just tacked: let the boat settle
+    const off = (p) => Math.abs(norm180(trueWind.from - p[2]));        // degrees off the wind
+    const mine = this.pts.filter((p) => p[1] === side);
+    const usual = mine.filter((p) => p[0] < t - SHIFT_SECONDS), now = mine.filter((p) => p[0] >= t - SHIFT_SECONDS);
+    if (usual.length < 30 || now.length < SHIFT_SECONDS * 0.6) return null;
+    const offs = usual.map(off), mid = median(offs);
+    const d = mean(now.map(off)) - mid;                                // + = further from the wind than usual
+    const speed = mean(now.map((p) => p[3])) / median(usual.map((p) => p[3]));
+    // In waves your course wobbles more: then only a bigger change counts as a shift. The wobble is measured
+    // inside 15-second pieces, so a real shift (slow) doesn't count as wobble (fast).
+    const pieces = {};
+    for (const p of usual) (pieces[Math.floor(p[0] / SHIFT_SECONDS)] ||= []).push(off(p));
+    // (the middle-sized wiggle, so one odd moment doesn't count; x1.48 makes it a standard deviation)
+    const wiggles = Object.values(pieces).filter((g) => g.length >= 5).flatMap((g) => { const m = median(g); return g.map((o) => Math.abs(o - m)); });
+    const wobble = wiggles.length ? 1.48 * median(wiggles) : 0;
+    const limit = Math.max(SHIFT_DEGREES, 2.5 * wobble);
+    const rounded = Math.max(5, Math.round(Math.abs(d) / 5) * 5);
+    this.seen = { t, d: +d.toFixed(1), limit: +limit.toFixed(1), speed: +speed.toFixed(2) };   // for tuning
+    if (d >= limit && speed < 1.1) return { kind: "header", deg: rounded };   // (much faster = footing on purpose)
+    if (d <= -limit) return { kind: speed < 0.85 ? "pinch" : "lift", deg: rounded };
+    return null;
+  }
+}
+let shifts = new ShiftWatch();
+// the coaching that uses the GPS, once a second
+function gpsCoach(t) {
+  for (const k of tacks ? tacks.tacks : []) if (!k.gpsDone) finishTack(k, t);
+  const s = shifts.check(t, gps.speed, gps.cog);
+  if (!s || !pref.checks.speed || voice.busy() || t - coach.lastSayT < 3) return;
+  if (t - (shifts.said[s.kind] ?? -1e9) < SHIFT_GAP || t - shifts.lastAny < 30) return;
+  shifts.said[s.kind] = t; shifts.lastAny = t; shifts.count[s.kind]++;
+  coach.say(SHIFT_TIPS[s.kind](s.deg), s.kind === "pinch" ? "tip" : "wind", { key: s.kind });
+  tipShownAt = t;
+}
+
+// The numbers for the results: distance, speeds, and the best 10 seconds (so one GPS jump doesn't count)
+function trackStats(track) {
+  if (!track || track.length < 10) return null;
+  let m = 0, top = 0, j = 0, sum = 0;
+  for (let i = 1; i < track.length; i++) {
+    const a = track[i - 1], b = track[i];
+    if (b[0] - a[0] > 10 || b[3] < MOVING_KN) continue;              // a gap in the GPS, or drifting: don't guess
+    const d = metres({ lat: a[1], lon: a[2] }, { lat: b[1], lon: b[2] });
+    m += Math.hypot(d.x, d.y);
+  }
+  for (let i = 0; i < track.length; i++) {
+    sum += track[i][3];
+    while (track[i][0] - track[j][0] > 10) sum -= track[j++][3];
+    if (track[i][0] - track[j][0] >= 8) top = Math.max(top, sum / (i - j + 1));
+  }
+  const moving = track.filter((p) => p[3] >= MOVING_KN).map((p) => p[3]);
+  return { km: m / 1000, avg: moving.length ? mean(moving) : 0, top };
+}
+// Does good form make you faster? Your speed when the coach was happy against when it wasn't
+// (upwind only, once the wind direction is known: reaching is faster anyway and would muddle it)
+function formSpeed(samples, track, windFrom) {
+  const good = [], bad = [];
+  let j = 0;
+  for (const r of samples) {
+    const t = +r[0], kn = r[8] === "" || r[8] == null ? null : +r[8];
+    if (kn == null || kn < MOVING_KN) continue;
+    if (windFrom != null) {
+      while (j < track.length - 1 && track[j + 1][0] <= t) j++;
+      const cog = track[j] && Math.abs(track[j][0] - t) < 3 ? track[j][4] : null;
+      if (cog == null || Math.abs(norm180(windFrom - cog)) > UPWIND_MAX) continue;
+    }
+    (r[6] == 1 ? good : bad).push(kn);
+  }
+  if (good.length < 150 || bad.length < 150) return null;            // under 30 seconds of each: too little to compare
+  return { good: +mean(good).toFixed(2), bad: +mean(bad).toFixed(2), upwind: windFrom != null };
+}
+function formSpeedText(f) {
+  const pct = Math.round(100 * (f.good / f.bad - 1));
+  const what = f.upwind ? "Upwind you sailed" : "You sailed";
+  if (Math.abs(pct) < 3) return `${what} about the same speed with good form and without (${f.good.toFixed(1)} and ${f.bad.toFixed(1)} kn).`;
+  return `${what} ${Math.abs(pct)}% ${pct > 0 ? "faster" : "slower"} with good form: ${f.good.toFixed(1)} kn against ${f.bad.toFixed(1)} kn.`;
+}
+
+// =====================================================================
 //  Measuring your body in 3D (works from the side, front or behind)
 // =====================================================================
 const SKELETON = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[0,7],[0,8]];
@@ -659,6 +924,7 @@ class Coach {
     this.arms = []; this.lastTackT = -1e9;
     this.hikeTime = 0; this.refSum = 0; this.refTime = 0; this.recent = []; this.lastTired = -1e9; this.tiredCount = 0;
     this.nextLoad = LOAD_REMINDER_MINUTES * 60;
+    this.lastSayT = -1e9;
   }
   firstMinuteAngle() { return this.refTime > 20 ? this.refSum / this.refTime : null; }
   recentAngle() { return this.recent.length > 10 ? this.recent.reduce((a, r) => a + r[1], 0) / this.recent.length : null; }
@@ -678,7 +944,10 @@ class Coach {
     return null;
   }
   // speak, show on screen, and keep it for the review screen (with the time, to jump to it in the video)
-  say(text, kind = "info", extra = {}) { voice.speak(text); this.onScreen = text; logEvent(kind, text, extra); }
+  say(text, kind = "info", extra = {}) {
+    voice.speak(text); this.onScreen = text; logEvent(kind, text, extra);
+    if (running) this.lastSayT = sessionT();
+  }
   setWind(wind, message) { this.wind = wind; this.since = {}; this.goodSince = null; this.say(message || `${cap(wind)} wind mode.`, "info"); }
   useKnots(kn, source) {
     const first = this.knots == null || this.windSource !== source;
@@ -947,6 +1216,8 @@ function tackLine(k) {
   if (k.rollHeel != null) bits.push(`rolled ${Math.round(k.rollHeel)}°`);
   if (k.flatTime != null) bits.push(`flat in ${k.flatTime.toFixed(1)} s`);
   if (k.turn != null) bits.push(`turned ${Math.round(k.turn)}°`);
+  if (k.kept != null) bits.push(`kept ${k.kept}% speed`);
+  if (k.recover != null) bits.push(`full speed in ${k.recover.toFixed(1)} s`);
   return bits.join(" · ");
 }
 
@@ -1036,21 +1307,31 @@ function updateTracking(lm, video, now) {
 // =====================================================================
 const COMPASS = ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
 let forecast = null;
+// the forecast is for where you last sailed (the GPS saves it at the end of each session), or Abu Dhabi
+function forecastSpot() {
+  try {
+    const s = JSON.parse(store.get("coach.spot", "null"));
+    if (s && Number.isFinite(s.lat) && Number.isFinite(s.lon)) return { name: "where you last sailed", lat: s.lat, lon: s.lon };
+  } catch {}
+  return SPOT;
+}
 async function loadForecast() {
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${SPOT.lat}&longitude=${SPOT.lon}` +
+  const spot = forecastSpot();
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${spot.lat.toFixed(2)}&longitude=${spot.lon.toFixed(2)}` +
     `&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m` +
     `&forecast_days=1&timezone=auto&wind_speed_unit=kn`;
   const r = await fetch(url, { cache: "no-store" });
   if (!r.ok) throw new Error("forecast " + r.status);
   const d = await r.json();
   const c = d.current;
-  forecast = { knots: Number(c.wind_speed_10m), gusts: Number(c.wind_gusts_10m), dir: COMPASS[Math.round(c.wind_direction_10m / 22.5) % 16] };
+  forecast = { knots: Number(c.wind_speed_10m), gusts: Number(c.wind_gusts_10m), dir: COMPASS[Math.round(c.wind_direction_10m / 22.5) % 16],
+    from: Number.isFinite(Number(c.wind_direction_10m)) ? Number(c.wind_direction_10m) : null, place: spot.name };
   return forecast;
 }
 function showForecast() {
   if (!forecast) { $("fNow").textContent = "No forecast"; $("fMore").textContent = "No internet. You can pick the wind in Settings."; return; }
   $("fNow").textContent = `${Math.round(forecast.knots)} kn ${forecast.dir}`;
-  $("fMore").textContent = `Gusts ${Math.round(forecast.gusts)} kn · ${modeForWind(forecast.knots)} wind · ${SPOT.name}`;
+  $("fMore").textContent = `Gusts ${Math.round(forecast.gusts)} kn · ${modeForWind(forecast.knots)} wind · ${forecast.place}`;
 }
 loadForecast().then(showForecast).catch(() => { forecast = null; showForecast(); });
 
@@ -1169,7 +1450,10 @@ for (const [id, attr, key, set] of [
 function applyWindChoice(choice) {
   if (choice === "auto") {
     coach.auto = true; coach.knots = null; coach.windSource = "";
-    const go = () => (forecast ? coach.useKnots(forecast.knots, "forecast") : coach.say("No forecast. Medium wind mode."));
+    const go = () => {
+      if (forecast && forecast.from != null && !trueWind.est.length) Object.assign(trueWind, { from: forecast.from, source: "forecast" });
+      return forecast ? coach.useKnots(forecast.knots, "forecast") : coach.say("No forecast. Medium wind mode.");
+    };
     if (forecast) go(); else loadForecast().then(go).catch(go);
   } else {
     coach.auto = false; coach.setWind(choice);
@@ -1236,6 +1520,7 @@ $("startBtn").addEventListener("click", async () => {
   $("startBtn").disabled = true;
   voice.speak("Coach starting.");            // unlocks speech on iPhone (must happen on a tap; not if Voice tips are off)
   await startMotion();                        // phone tilt (keeps the angles right) + boat heel
+  startGps();                                 // phone on the boat: speed and track (asks for location)
   try {
     await loadAI();
     setStatus("Starting the camera...");
@@ -1246,6 +1531,7 @@ $("startBtn").addEventListener("click", async () => {
       ? "Camera blocked. Allow camera access for this website in Settings, then try again."
       : !navigator.onLine ? "No internet, and this AI isn't saved on the phone yet. Pick another Detection in Settings, or connect once."
       : "Could not start: " + (e && e.message ? e.message : e) + ". Check your internet and try again.", true);
+    stopGps(false);
     $("startBtn").disabled = false;
     return;
   }
@@ -1256,6 +1542,9 @@ $("startBtn").addEventListener("click", async () => {
   samples = []; lastSample = -1; lastVideoTime = -1; smooth = null; heelNow = null;
   resetBoatLevel(); boat.turns = []; boat.rolls = []; lastM = null;
   tacks = new TackTracker(); $("clock").textContent = "0:00";
+  shifts = new ShiftWatch();
+  Object.assign(trueWind, forecast && forecast.from != null ? { from: forecast.from, source: "forecast", est: [] } : { from: null, source: "", est: [] });
+  gps.track = []; gps.speed = null; gps.at = -1e9; gps.anchor = null;
   lastAutosave = 0; holdEnd();
   sessionId = Date.now(); sessionEvents = [];
   startTime = performance.now();
@@ -1266,6 +1555,7 @@ $("startBtn").addEventListener("click", async () => {
   // on your own boat the first seconds set what "flat" is
   if (filming === "boat") coach.say("Keep the boat flat for 3 seconds.");
   applyWindChoice(windChoice);
+  if (gps.denied) coach.say("Location is off, so I can't measure your speed.", "info");
   keepScreenOn();
   requestAnimationFrame(loop);
   $("startBtn").disabled = false;
@@ -1360,7 +1650,8 @@ function detectStep(video, now) {
     if (tacks.pending) coach.lastTackT = t;               // arms move a lot in a tack: don't call it pumping
     if (tack) {
       coach.lastTackT = t;
-      const at = { line: tackLine(tack), t: +(tack.t - tack.cross).toFixed(1) };
+      if (filming === "boat") tackSpeed(tack, gps.track, t);         // first numbers; final when back up to speed
+      const at = { line: tackLine(tack), t: +(tack.t - tack.cross).toFixed(1), tackT: tack.t };
       if (pref.checks.tacks) coach.say(tackMessage(tack), "tack", at);
       else logEvent("tack", tackMessage(tack), at);           // tack tips off: still listed in the results
     }
@@ -1368,7 +1659,7 @@ function detectStep(video, now) {
     if (m && m.inBoat && t - lastSample >= 0.2) {
       samples.push([t.toFixed(1), coach.wind, coach.knots == null ? "" : Math.round(coach.knots), Math.round(m.hike),
         m.knee == null ? "" : Math.round(m.knee), heelNow ? Math.round(heelNow.leeward) : "", p.size ? 0 : 1,
-        PRIORITY.find((k) => p.has(k)) || ""]);
+        PRIORITY.find((k) => p.has(k)) || "", filming === "boat" && speedNow() != null ? +speedNow().toFixed(1) : ""]);
       lastSample = t;
     }
     lastLm = lm; lastP = p; lastM = m && m.inBoat ? m : null;
@@ -1466,13 +1757,18 @@ function statsRows(t, full) {
   if (hv == null && target) rows.push(["Target", `${target}°+`, ""]);
   else rows.push(["Boat heel", hv == null ? "–" : hv === 0 ? "flat" : `${Math.abs(hv)}° ${hv > 0 ? "away" : "to you"}`,
     hv == null ? "" : HEEL_TIPS.some((k) => lastP.has(k)) ? "bad" : "good"]);
+  if (filming === "boat" && (gps.watch != null || gps.track.length)) {
+    const kn = speedNow();
+    rows.push(["Speed", kn == null ? "–" : `${kn.toFixed(1)} kn`, ""]);
+  }
   if (coach && full) rows.push(["Good form", `${Math.round(coach.score())}%`, ""]);
   if (coach && full) {
     const hold = coach.holdSince == null ? 0 : t - coach.holdSince;
     rows.push(["Hike hold", `${Math.round(hold)}s · best ${Math.round(coach.longestHold)}s`, ""]);
   }
   const last = tacks && tacks.tacks[tacks.tacks.length - 1];
-  if (last || full) rows.push(["Last tack", last ? `${last.cross.toFixed(1)}s · ${last.score}/3` : "–", last ? (last.score >= 2.5 ? "good" : "bad") : ""]);
+  if (last || full) rows.push(["Last tack", last ? `${last.cross.toFixed(1)}s · ${last.score}/3` + (last.kept != null ? ` · ${last.kept}%` : "") : "–",
+    last ? (last.score >= 2.5 ? "good" : "bad") : ""]);
   if (coach && full) rows.push(["Wind", cap(coach.wind) + (coach.knots != null ? ` ${Math.round(coach.knots)} kn` : ""), ""]);
   return rows;
 }
@@ -1743,7 +2039,23 @@ function buildSession() {
     const flat = ks.filter((k) => k.flatTime != null);
     if (flat.length) lines.push(`  Flat again after: average ${mean(flat.map((k) => k.flatTime)).toFixed(1)} s (aim under ${FLAT_FAST} s)`);
     lines.push(`  Tack score: ${(ks.reduce((sum, k) => sum + k.score, 0) / ks.length).toFixed(1)} out of 3`);
+    const kept = ks.filter((k) => k.kept != null), back = ks.filter((k) => k.recover != null);
+    if (kept.length) lines.push(`  Speed kept in the tack: average ${Math.round(mean(kept.map((k) => k.kept)))}%, best ${Math.max(...kept.map((k) => k.kept))}%`);
+    if (back.length) lines.push(`  Back to full speed after: average ${mean(back.map((k) => k.recover)).toFixed(1)} s`);
   }
+  // the GPS: distance, speed, the wind, and whether good form made you faster
+  const track = filming === "boat" ? gps.track.slice() : [];
+  const ts = trackStats(track);
+  if (ts) {
+    lines.push(`Distance sailed: ${ts.km.toFixed(2)} km`);
+    lines.push(`Speed: average ${ts.avg.toFixed(1)} kn, top ${ts.top.toFixed(1)} kn (best 10 seconds)`);
+  }
+  if (trueWind.source === "your tacks") lines.push(`Wind direction: from ${Math.round(trueWind.from)}° (${compass(trueWind.from)}), worked out from your tacks`);
+  const sc = shifts.count;
+  if (sc.header || sc.lift) lines.push(`Wind shifts called: ${sc.header} header${sc.header === 1 ? "" : "s"}, ${sc.lift} lift${sc.lift === 1 ? "" : "s"}`);
+  if (sc.pinch) lines.push(`"${SHIFT_TIPS.pinch()}" x${sc.pinch}`);
+  const fsp = formSpeed(samples, track, trueWind.source === "your tacks" ? trueWind.from : null);
+  if (fsp) lines.push(formSpeedText(fsp));
   if (coach.hikeTime >= 30) {
     lines.push(`Hiking time: ${(coach.hikeTime / 60).toFixed(1)} minutes`);
     const first = coach.firstMinuteAngle(), last = coach.recentAngle();
@@ -1761,9 +2073,11 @@ function buildSession() {
     samples: samples.slice(), events: sessionEvents.slice(), tacks: tacks ? tacks.tacks.slice() : [],
     problemTime: { ...coach.problemTime }, timeInBoat: coach.timeInBoat, recStartT: recording ? rec.startT : 0,
     hasVideo: false, chunks: 0, mime: recording ? rec.mime : "", hikeDelta: strictness().hike,
+    track, wind: { from: trueWind.from == null ? null : Math.round(trueWind.from), source: trueWind.source }, shifts: { ...sc },
     // the key numbers for the results screen
     summary: { minutes: +(coach.timeInBoat / 60).toFixed(1), hold: Math.round(coach.longestHold), tacks: tt.length,
-      avgTack: avgTack == null ? null : +avgTack.toFixed(1), wind: coach.wind },
+      avgTack: avgTack == null ? null : +avgTack.toFixed(1), wind: coach.wind,
+      km: ts ? +ts.km.toFixed(2) : null, avgKn: ts ? +ts.avg.toFixed(1) : null, topKn: ts ? +ts.top.toFixed(1) : null, formSpeed: fsp },
   };
 }
 
@@ -1807,6 +2121,8 @@ async function stopSession() {
   try { speechSynthesis.cancel(); } catch {}
   const videoReady = stopRecording();
   stream?.getTracks().forEach((tr) => tr.stop());
+  stopGps();
+  for (const k of tacks ? tacks.tacks : []) if (!k.gpsDone) finishTack(k, sessionT() + TACK_SPEED_WAIT);   // last tack: use what we have
   try { wakeLock?.release(); } catch {}
   const session = buildSession();
   $("coach").hidden = true; $("summary").hidden = false;
@@ -1828,7 +2144,7 @@ async function stopSession() {
 //  Review screen: your video small on the side; below it, what to improve at that moment
 // =====================================================================
 const replay = { session: null, url: null, blob: null, file: null, moments: [] };
-const EVENT_KINDS = new Set(["tip", "tack", "praise"]);
+const EVENT_KINDS = new Set(["tip", "tack", "praise", "wind"]);
 function showSummary(s) {
   replay.session = s;
   samples = s.samples || [];
@@ -1839,8 +2155,10 @@ function showSummary(s) {
     `${Math.max(0, Math.round((s.timeInBoat || 0) / 60))} min in the boat`,
     ks.length ? `${ks.length} tack${ks.length > 1 ? "s" : ""}, ${mean(ks.map((k) => k.cross)).toFixed(1)} s on average` : "",
     s.summary && s.summary.hold ? `best hike hold ${s.summary.hold} s` : "",
+    s.summary && s.summary.km ? `${s.summary.km.toFixed(1)} km at ${s.summary.avgKn.toFixed(1)} kn, top ${s.summary.topKn.toFixed(1)} kn` : "",
     s.summary ? `${s.summary.wind} wind` : "",
   ].filter(Boolean).join(" · ");
+  showTrack(s);
   // better or worse than last time?
   $("rCompare").textContent = "";
   db.all("sessions").then((all) => {
@@ -1911,7 +2229,7 @@ function setNow(T) {
   const ev = evs[evs.length - 1];
   const smp = nearestSample(s.samples || [], T);
   let text, cls = "";
-  if (ev) { text = ev.kind === "tack" ? `${ev.text}` : ev.text; cls = ev.kind === "tip" ? "bad" : ev.kind === "tack" ? (/Great/.test(ev.text) ? "good" : "bad") : "good"; }
+  if (ev) { text = ev.kind === "tack" ? `${ev.text}` : ev.text; cls = ev.kind === "tip" ? "bad" : ev.kind === "tack" ? (/Great/.test(ev.text) ? "good" : "bad") : ev.kind === "wind" ? "" : "good"; }
   else if (smp && smp[7]) { text = TIPS[smp[7]] || FIX_NAMES[smp[7]]; cls = "bad"; }
   else if (smp) { text = smp[6] === 1 || smp[6] === "1" ? "Good form here. Keep it up!" : "Keep working on it."; cls = smp[6] == 1 ? "good" : "bad"; }
   else text = T < 1 ? "Press play" : "Can't see you here.";
@@ -1919,8 +2237,13 @@ function setNow(T) {
   $("nowBox").className = "nowbox " + cls;
   if (smp) {
     const h = smp[5] === "" ? null : Number(smp[5]);
-    $("nowNums").textContent = `${clock(T - (s.recStartT || 0))} · You ${smp[3]}° · Boat ${h == null ? "–" : h === 0 ? "flat" : Math.abs(h) + "°" + (h > 0 ? " away" : " to you")}`;
-  } else $("nowNums").textContent = "";
+    $("nowNums").textContent = `${clock(T - (s.recStartT || 0))} · You ${smp[3]}° · Boat ${h == null ? "–" : h === 0 ? "flat" : Math.abs(h) + "°" + (h > 0 ? " away" : " to you")}` +
+      (trackPointAt(s.track, T) ? ` · ${trackPointAt(s.track, T)[3].toFixed(1)} kn` : "");
+  } else {
+    const tp = trackPointAt(s.track, T);
+    $("nowNums").textContent = tp ? `${clock(T - (s.recStartT || 0))} · ${tp[3].toFixed(1)} kn` : "";
+  }
+  drawTrackDot(T);
   let cur = null;
   for (const m of replay.moments) if (m.t <= T + 0.2) cur = m;
   for (const m of replay.moments) m.el.classList.toggle("now", m === cur);
@@ -1936,7 +2259,7 @@ function nearestSample(list, T) {
 let chartTimer = 0;
 window.addEventListener("resize", () => {
   clearTimeout(chartTimer);
-  chartTimer = setTimeout(() => { if (!$("summary").hidden && replay.session) drawChart(replay.session); }, 150);
+  chartTimer = setTimeout(() => { if (!$("summary").hidden && replay.session) { drawChart(replay.session); showTrack(replay.session); } }, 150);
 });
 $("graphBox").addEventListener("toggle", () => { if ($("graphBox").open && replay.session) drawChart(replay.session); });
 $("replay").addEventListener("timeupdate", () => { if (replay.session) setNow($("replay").currentTime + (replay.session.recStartT || 0)); });
@@ -1968,6 +2291,163 @@ $("saveVideoBtn").addEventListener("click", async () => {
   a.href = URL.createObjectURL(file); a.download = file.name;
   document.body.appendChild(a); a.click(); a.remove();
   $("videoNote").textContent = "This browser saved it to Downloads (Files). To put it in Photos: open it in Files, tap Share, then Save Video. Using Safari works best.";
+});
+
+// ---- map of your track: the wind at the top (like a race course), colour = speed, orange dots = tacks ----
+// Speed is one blue from light (slow) to dark (fast). The light end still shows on the white map.
+const SPEED_RAMP = ["#84b9f3", "#6aabf1", "#519ced", "#338ced", "#257de0", "#2370cd", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e"];
+const trackView = { base: null, pts: null, w: 0, h: 0, dpr: 1, s: null };
+// the track point nearest a moment (within 3 seconds), or null
+function trackPointAt(track, T) {
+  if (!track || !track.length) return null;
+  let lo = 0, hi = track.length - 1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (track[m][0] < T) lo = m + 1; else hi = m; }
+  const best = [track[lo], track[lo - 1]].filter(Boolean).sort((a, b) => Math.abs(a[0] - T) - Math.abs(b[0] - T))[0];
+  return best && Math.abs(best[0] - T) <= 3 ? best : null;
+}
+function showTrack(s) {
+  const tr = s.track || [];
+  $("trackBox").hidden = tr.length < 10;
+  $("gpxBtn").hidden = tr.length < 2;
+  trackView.s = null;
+  if (tr.length < 10) return;
+  const c = $("trackMap"), dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth || 340, H = c.clientHeight || 340;
+  c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+  // turn the map so the wind blows from the top (if the wind is known), otherwise north is up
+  const up = s.wind && s.wind.from != null ? s.wind.from : 0, u = rad(up);
+  const o = { lat: tr[0][1], lon: tr[0][2] };
+  const raw = tr.map((p) => {
+    const d = metres(o, { lat: p[1], lon: p[2] });
+    return { x: d.x * Math.cos(u) - d.y * Math.sin(u), y: d.x * Math.sin(u) + d.y * Math.cos(u), t: p[0], kn: p[3] };
+  });
+  const xs = raw.map((p) => p.x), ys = raw.map((p) => p.y);
+  const pad = 26, x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const k = Math.min((W - 2 * pad) / Math.max(x1 - x0, 20), (H - 2 * pad - 20) / Math.max(y1 - y0, 20));   // pixels per metre
+  const cx = W / 2 - k * (x0 + x1) / 2, cy = (H + 20) / 2 + k * (y0 + y1) / 2;
+  const pts = raw.map((p) => ({ X: cx + k * p.x, Y: cy - k * p.y, t: p.t, kn: p.kn }));
+  // speed colours: from your slowest to your fastest sailing (ignoring the odd GPS spike)
+  const moving = tr.map((p) => p[3]).filter((v) => v >= MOVING_KN).sort((a, b) => a - b);
+  const lo = moving.length ? moving[Math.floor(moving.length * 0.05)] : 0, hi = moving.length ? moving[Math.floor(moving.length * 0.95)] : 1;
+  const colour = (kn) => SPEED_RAMP[clamp(Math.floor(((kn - lo) / Math.max(hi - lo, 0.5)) * SPEED_RAMP.length), 0, SPEED_RAMP.length - 1)];
+  const base = document.createElement("canvas"); base.width = c.width; base.height = c.height;
+  const g = base.getContext("2d"); g.scale(dpr, dpr);
+  const css = getComputedStyle(document.documentElement), ink = css.getPropertyValue("--ink"), muted = css.getPropertyValue("--muted");
+  g.font = `600 12px ${appFont()}`;
+  // the track, a few segments of the same colour at a time
+  g.lineWidth = 3; g.lineCap = "round"; g.lineJoin = "round";
+  let run = null;
+  const flush = () => { if (run) { g.strokeStyle = run.col; g.stroke(); run = null; } };
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    if (b.t - a.t > 10) { flush(); continue; }                         // a gap in the GPS: leave it empty
+    const col = colour(b.kn);
+    if (!run || run.col !== col) { flush(); g.beginPath(); g.moveTo(a.X, a.Y); run = { col }; }
+    g.lineTo(b.X, b.Y);
+  }
+  flush();
+  // start
+  g.fillStyle = ink; g.beginPath(); g.arc(pts[0].X, pts[0].Y, 4, 0, Math.PI * 2); g.fill();
+  g.fillText("Start", pts[0].X + 8, pts[0].Y + 4);
+  // tacks: orange dots with a white ring, where you crossed
+  for (const tk of s.tacks || []) {
+    const at = tk.t - tk.cross / 2;
+    let best = null;
+    for (const p of pts) if (!best || Math.abs(p.t - at) < Math.abs(best.t - at)) best = p;
+    if (!best || Math.abs(best.t - at) > 5) continue;
+    g.beginPath(); g.arc(best.X, best.Y, 5.5, 0, Math.PI * 2);
+    g.fillStyle = css.getPropertyValue("--mark"); g.fill(); g.lineWidth = 2; g.strokeStyle = "#fff"; g.stroke();
+  }
+  // the wind (top right), or north if the wind isn't known
+  g.fillStyle = muted; g.strokeStyle = muted; g.lineWidth = 2; g.textAlign = "right";
+  const ax = W - 16, ay = 14;
+  if (s.wind && s.wind.from != null) {
+    g.beginPath(); g.moveTo(ax, ay); g.lineTo(ax, ay + 24); g.stroke();
+    g.beginPath(); g.moveTo(ax - 5, ay + 17); g.lineTo(ax, ay + 25); g.lineTo(ax + 5, ay + 17); g.stroke();
+    g.fillText(`Wind from ${compass(s.wind.from)}`, ax - 10, ay + 12);
+    g.fillText(s.wind.source === "your tacks" ? "(from your tacks)" : "(forecast)", ax - 10, ay + 27);
+  } else {
+    g.beginPath(); g.moveTo(ax, ay + 24); g.lineTo(ax, ay); g.stroke();
+    g.beginPath(); g.moveTo(ax - 5, ay + 7); g.lineTo(ax, ay - 1); g.lineTo(ax + 5, ay + 7); g.stroke();
+    g.fillText("North", ax - 10, ay + 12);
+  }
+  // scale bar (bottom left)
+  const metresWide = (W * 0.3) / k, nice = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000].filter((m) => m <= metresWide).pop() || 10;
+  g.textAlign = "left"; g.strokeStyle = muted; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(14, H - 14); g.lineTo(14 + nice * k, H - 14); g.stroke();
+  g.fillText(nice >= 1000 ? `${nice / 1000} km` : `${nice} m`, 14, H - 20);
+  Object.assign(trackView, { base, pts, w: W, h: H, dpr, s });
+  // the key under the map
+  const key = $("trackKey"); key.replaceChildren();
+  const span = (cls, text) => { const e = document.createElement("span"); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  key.append(span("", `${lo.toFixed(1)} kn`), span("ramp"), span("", `${hi.toFixed(1)} kn`));
+  if ((s.tacks || []).length) key.append(span("tackdot"), span("", "tack"));
+  const fsp = s.summary && s.summary.formSpeed;
+  $("formSpeed").textContent = fsp ? formSpeedText(fsp) : "";
+  $("formSpeed").hidden = !fsp;
+  $("trackNote").textContent = "Tap the map to jump to that moment." +
+    (fsp ? "" : " Sail half a minute with good form and half a minute without, and it compares your speed.");
+  drawTrackDot(null);
+}
+// the map plus a ring where you were at this moment of the video
+function drawTrackDot(T) {
+  const v = trackView, c = $("trackMap");
+  if (!v.s || v.s !== replay.session || !v.base) return;
+  const g = c.getContext("2d");
+  g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height); g.drawImage(v.base, 0, 0);
+  if (T == null) return;
+  let best = null;
+  for (const p of v.pts) if (!best || Math.abs(p.t - T) < Math.abs(best.t - T)) best = p;
+  if (!best || Math.abs(best.t - T) > 5) return;
+  g.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+  g.beginPath(); g.arc(best.X, best.Y, 8, 0, Math.PI * 2);
+  g.fillStyle = "#fff"; g.fill(); g.lineWidth = 3; g.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--ink"); g.stroke();
+}
+// tap the map: jump to the nearest moment
+$("trackMap").addEventListener("click", (e) => {
+  const v = trackView; if (!v.s || !v.pts) return;
+  const r = $("trackMap").getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  let best = null, bd = 1e9;
+  for (const p of v.pts) { const d = Math.hypot(p.X - x, p.Y - y); if (d < bd) { bd = d; best = p; } }
+  if (best && bd < 30) { jumpTo(best.t); drawTrackDot(best.t); }
+});
+
+// ---- downloads: the track for other apps, and every number from the session to improve the AI ----
+function sessionFileName(s, ext) {
+  return `ilca-coach-${new Date(s.date).toISOString().slice(0, 16).replace(/[:T]/g, "-")}.${ext}`;
+}
+async function shareOrDownload(file, note) {
+  if (canShareVideo(file)) {
+    try { await navigator.share({ files: [file] }); return; }
+    catch (e) { if (e && e.name === "AbortError") return; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file); a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  $("copyStatus").textContent = note;
+}
+function toGpx(s) {
+  const pts = (s.track || []).map((p) => `<trkpt lat="${p[1]}" lon="${p[2]}"><time>${new Date(s.id + p[0] * 1000).toISOString()}</time></trkpt>`).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="ILCA Coach" xmlns="http://www.topografix.com/GPX/1/1">\n` +
+    `<trk><name>ILCA Coach ${new Date(s.id).toISOString().slice(0, 16).replace("T", " ")}</name><trkseg>\n${pts}\n</trkseg></trk>\n</gpx>\n`;
+}
+$("gpxBtn").addEventListener("click", () => {
+  const s = replay.session; if (!s || !(s.track || []).length) return;
+  shareOrDownload(new File([toGpx(s)], sessionFileName(s, "gpx"), { type: "application/gpx+xml" }), "Saved the track to Downloads.");
+});
+$("dataBtn").addEventListener("click", () => {
+  const s = replay.session; if (!s) return;
+  // what each column means, so the file still makes sense in a year (or to someone else)
+  const data = {
+    app: "ILCA Coach", format: 2,
+    columns: {
+      samples: ["time_s", "wind_mode", "wind_kn", "hiking_deg", "knee_deg", "heel_deg_away", "good_form", "main_problem", "speed_kn"],
+      track: ["time_s", "latitude", "longitude", "speed_kn", "course_deg", "accuracy_m"],
+    },
+    ...s,
+  };
+  shareOrDownload(new File([JSON.stringify(data)], sessionFileName(s, "json"), { type: "application/json" }), "Saved the data to Downloads.");
 });
 
 // ---- graph of your hiking angle and the boat's heel ----
@@ -2022,7 +2502,9 @@ $("againBtn").addEventListener("click", () => { $("replay").pause(); $("copyStat
 
 // for testing
 Object.assign(debug, { houghMast, measure, TackTracker, tackMessage, tackLine, Coach, boat, rec, db, drawStats, statsRows,
-  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing });
+  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing,
+  gps, addFix, trueWind, learnWind, tackSpeed, tackWind, ShiftWatch, trackStats, formSpeed, formSpeedText, toGpx, metres, showSummary, openPast });
+Object.defineProperty(debug, "shifts", { get: () => shifts });
 Object.defineProperty(debug, "searching", { get: () => searching, set: (v) => { searching = v; } });
 Object.defineProperty(debug, "view", { get: () => crop });
 Object.defineProperty(debug, "awakeSince", { get: () => awakeSince, set: (v) => { awakeSince = v; } });
