@@ -343,6 +343,8 @@ const FULL_HIKE = 50;          // already hiking this hard and still heeling: ea
 // Light wind: let the boat heel a little to leeward (ILCA light-air advice: about 5-10 degrees), never to windward
 const LIGHT_HEEL_MIN = 2, LIGHT_HEEL_MAX = 15;
 
+const HIKE_MARGIN = 3;         // can't see the heel: "hike harder" only when this far below the target (the AI jitters a little)
+const TACK_QUIET_SECONDS = 2;  // during a tack and this long after it, no hiking/heel/rocking tips (the tack is judged instead)
 const MIN_KNEE_ANGLE = 125;    // experienced Laser sailors hike at about 136
 const HEAD_DOWN_ANGLE = 40, HEAD_DOWN_SECONDS = 4, BAD_FORM_SECONDS = 1.5;
 const ROCK_SWING_DEGREES = 8, ROCK_SWINGS = 5, ROCK_WINDOW_SECONDS = 3;
@@ -392,6 +394,7 @@ const TIPS = {
   head:      "Head up! Look for the gusts.",
   praise_strong: "Good hiking, hold it!",
   praise_light:  "Nice and still. Keep the boat flat.",
+  praise_flat:   "Nice, the boat's flat. Keep it up.",
 };
 const PRIORITY = ["rocking", "pumping", "heel_hike", "ease", "hike", "come_in", "light_over", "too_much", "light_heel", "still", "legs", "head"];
 // short names for the review screen
@@ -561,10 +564,13 @@ function measure(lm2d, w3d) {
   const thigh = sub(mid(W(25), W(26)), hip);
   const flat = (v) => sub(v, scale(up, dot(v, up)));                     // remove the up/down part
   const tf = flat(torso);
-  let out = true;                                                        // hiking out unless we can tell otherwise
+  // Hiking angle: how far your back leans out, away from your knees. It's a signed angle (in the plane of
+  // "up" and "out"), so it goes smoothly through 0 when you sit upright. (It used to be an angle plus a
+  // separate in/out sign, which flipped back and forth when you sat upright and looked like rocking.)
+  let hike = lean;                                                       // can't see your knees: assume leaning out
   if (kneeVis > 0.3 && len(thigh) > 0.15) {
     const hf = flat(thigh);
-    if (len(tf) > 0.05 && len(hf) > 0.05) out = dot(tf, hf) < 0;         // leaning away from your knees = hiking out
+    if (len(hf) > 0.05) { const outDir = scale(hf, -1 / len(hf)); hike = deg(Math.atan2(dot(torso, outDir), dot(torso, up))); }
     m.inBoat = angleBetween(thigh, down) > 40;                           // thighs pointing down = standing
     const side = vis(lm2d[25]) + vis(lm2d[27]) >= vis(lm2d[26]) + vis(lm2d[28]) ? [23, 25, 27] : [24, 26, 28];
     if (vis(lm2d[side[2]]) > 0.4) m.knee = angleBetween(sub(W(side[0]), W(side[1])), sub(W(side[2]), W(side[1])));
@@ -573,7 +579,8 @@ function measure(lm2d, w3d) {
     const look = sub(W(0), mid(W(7), W(8)));
     m.headDown = 90 - angleBetween(look, down);                          // nose pointing below level
   }
-  m.hike = out ? lean : -lean;
+  m.hike = hike;
+  const out = hike >= 0;
   // how far each hand is from its shoulder (for spotting pumping on the mainsheet)
   // (only hands the AI can see clearly: blurry, far-away hands jump around and look like pumping)
   if (vis(lm2d[15]) > 0.75) m.reachL = len(sub(W(15), W(11)));
@@ -674,7 +681,7 @@ class Coach {
     this.counts = Object.fromEntries(PRIORITY.map((t) => [t, 0]));
     this.problemTime = {};             // seconds spent with each problem (for "work on these first")
     this.holdSince = null; this.longestHold = 0;
-    this.arms = []; this.lastTackT = -1e9;
+    this.arms = []; this.lastTackT = -1e9; this.downwind = false;
     this.hikeTime = 0; this.refSum = 0; this.refTime = 0; this.recent = []; this.lastTired = -1e9; this.tiredCount = 0;
     this.nextLoad = LOAD_REMINDER_MINUTES * 60;
   }
@@ -726,7 +733,9 @@ class Coach {
         if (vals.length >= 8 && countSwings(vals, PUMP_SWING_M) >= PUMP_SWINGS) { p.add("pumping"); break; }
       }
     }
-    if (heel) {
+    if (this.downwind) {
+      // downwind you sit in and the boat rolls (heeling it to windward is normal): no hiking or heel tips
+    } else if (heel) {
       // The boat's heel and your angle together decide what to do
       if (this.wind === "light") {
         // light wind: a little leeward heel helps the sail keep its shape; never heel it towards you
@@ -739,11 +748,11 @@ class Coach {
         if (heel.leeward > HEEL_HIKE_MORE + S.heel) p.add(m.hike >= FULL_HIKE ? "ease" : "heel_hike");
         if (heel.leeward < -HEEL_COME_IN) p.add("come_in");
       }
-    } else if (minHike != null && m.hike < minHike) {
+    } else if (minHike != null && m.hike < minHike - HIKE_MARGIN) {
       p.add("hike");                                    // can't see the heel: use the angle for this wind
     }
     if (minHike != null && m.hike > 15 && m.knee != null && m.knee < MIN_KNEE_ANGLE + S.knee) p.add("legs");
-    if (maxHike != null && m.hike > maxHike) p.add("too_much");
+    if (maxHike != null && m.hike > maxHike && !this.downwind) p.add("too_much");
     if (this.wind === "light") {
       const recent = this.history.filter((x) => t - x[0] <= STILL_WINDOW_SECONDS).map((x) => x[1]);
       if (recent.length >= 5 && Math.max(...recent) - Math.min(...recent) > STILL_RANGE_DEGREES) p.add("still");
@@ -757,6 +766,9 @@ class Coach {
     this.lastT = t;
     if (!m || !m.inBoat) { this.since = {}; this.history = []; this.goodSince = null; this.holdSince = null; return new Set(); }
     const p = this.problems(m, t, heel);
+    // In a tack the boat rolls and you move across on purpose (Rule 42 allows a roll tack): judge the tack
+    // instead, not your hiking, the heel or "rocking".
+    if (t - this.lastTackT < TACK_QUIET_SECONDS) { p.clear(); this.history = []; }
     this.timeInBoat += dt; if (!p.size) this.timeGood += dt;
     for (const k of p) this.problemTime[k] = (this.problemTime[k] || 0) + dt;
     if (WIND_MODES[this.wind].minHike != null && !p.size && m.hike > 15) {
@@ -787,7 +799,7 @@ class Coach {
     else {
       if (this.goodSince == null) this.goodSince = t;
       if (pref.checks.praise && t - this.goodSince >= PRAISE_AFTER_SECONDS && t - (this.lastSaid.praise ?? -1e9) >= talk().praise) {
-        this.say(TIPS[this.wind === "light" ? "praise_light" : "praise_strong"], "praise"); this.lastSaid.praise = t;
+        this.say(TIPS[this.wind === "light" ? "praise_light" : m.hike >= 15 ? "praise_strong" : "praise_flat"], "praise"); this.lastSaid.praise = t;
       }
     }
     return p;
@@ -809,7 +821,7 @@ class Coach {
 //  2. CROSS: keep the crossing short
 //  3. FLATTEN: hike out hard straight away on the new side, so the boat is flat again quickly
 // The numbers are a first guess, to tune with real tacks.
-const TACK_FAST = 3, TACK_OK = 5;     // crossing time, seconds
+const TACK_FAST = 2, TACK_OK = 3.5;   // crossing time, seconds: from leaving your spot on the deck to getting to the new one
 const ROLL_GOOD = 8;                  // body: lean jumps up this much (degrees) in the last second before crossing
 const FLATTEN_GOOD = 25;              // body: reach this hiking angle (degrees) within 1.5 s on the new side...
 const FLATTEN_GAIN = 10;              // ...or lean out this much more than when you arrived
@@ -818,6 +830,8 @@ const FLAT_HEEL = 8;                  // boat sensor: "flat again" = heel under 
 const FLAT_FAST = 1.5;                // ...within this many seconds of arriving on the new side
 const OVER_FLAT = 8;                  // heeling this far towards you after the tack = over-flattened
 const SIDE_CONFIRM = 0.3;             // seconds on the new side before we believe it
+const CROSS_EDGE = 0.12;              // phone on the boat: "left / got to the deck" = hips within this share of the way
+const GYBE_HIKE = 15;                 // hiking harder than this just before = upwind, so it was a tack
 const TURN_START_RATE = 12, TURN_END_RATE = 6;   // gyroscope: degrees per second
 const TURN_MIN = 55, TURN_MAX = 170;             // a tack or gybe turns the boat this many degrees
 
@@ -860,8 +874,10 @@ class TackTracker {
   constructor() {
     this.pic = new SideSwitch(); this.body = new SideSwitch(); this.turnDet = new TurnDetector();
     this.refAz = null; this.hist = []; this.pending = null; this.tacks = []; this.lastTackT = -1e9;
+    this.hips = []; this.tackTurn = null; this.downwind = false;
   }
-  get times() { return this.tacks.map((k) => k.cross); }
+  get times() { return this.tacks.filter((k) => !k.gybe).map((k) => k.cross); }
+  get turning() { return this.turnDet.start != null; }
   // 3D body direction -> +1 (same side as when we started) or -1 (the other side)
   azSide(az) {
     if (az == null) return null;
@@ -874,7 +890,9 @@ class TackTracker {
   // cue: { side: picture side +1/-1/null, gyro: true when the phone is on the boat and has a gyroscope }
   update(m, t, cue = {}) {
     if (m && m.hike != null) this.hist.push([t, m.hike]);
-    while (this.hist.length && t - this.hist[0][0] > 10) this.hist.shift();
+    while (this.hist.length && t - this.hist[0][0] > 15) this.hist.shift();
+    if (cue.hipX != null) this.hips.push([t, cue.hipX]);
+    while (this.hips.length && t - this.hips[0][0] > 20) this.hips.shift();
     const e1 = this.pic.update(cue.side ?? null, t);
     if (e1) this.evidence({ ...e1, src: "picture" });
     const e2 = this.body.update(this.azSide(m ? m.sideAz : null), t);
@@ -884,9 +902,16 @@ class TackTracker {
     const p = this.pending;
     if (p && t >= p.arrive + 2.5 && (!cue.gyro || p.srcs.has("gyro") || t >= p.arrive + 6)) {
       this.pending = null;
-      if (!this.believe(p, cue)) { (debug.rejectedTacks ||= []).push({ at: +p.arrive.toFixed(1), clues: [...p.srcs] }); return null; }
+      if (!this.believe(p, cue)) {
+        (debug.rejectedTacks ||= []).push({ at: +p.arrive.toFixed(1), clues: [...p.srcs] });
+        this.courseChange(p);
+        return null;
+      }
+      this.refine(p);
       this.lastTackT = p.arrive;
-      return this.judge(p, cue);
+      const k = this.judge(p, cue);
+      this.downwind = k.gybe;                     // after a gybe you're going downwind; after a tack, upwind
+      return k;
     }
     return null;
   }
@@ -896,11 +921,46 @@ class TackTracker {
     if (p && Math.abs(ev.arrive - p.arrive) < 5) {                    // another clue for the same tack
       p.srcs.add(ev.src);
       if (ev.turn != null) p.turn = ev.turn;
-      if (ev.from != null && p.from == null) p.from = ev.from;
-      if (rank[ev.src] > rank[p.timing]) { p.leave = ev.leave; p.arrive = ev.arrive; p.timing = ev.src; if (ev.from != null) p.from = ev.from; }
+      if (ev.src === "picture") p.from = ev.from;                    // the side of the picture you came from
+      if (rank[ev.src] > rank[p.timing]) { p.leave = ev.leave; p.arrive = ev.arrive; p.timing = ev.src; }
       return;
     }
-    this.pending = { leave: ev.leave, arrive: ev.arrive, srcs: new Set([ev.src]), timing: ev.src, turn: ev.turn ?? null, from: ev.from ?? null };
+    this.pending = { leave: ev.leave, arrive: ev.arrive, srcs: new Set([ev.src]), timing: ev.src, turn: ev.turn ?? null, from: ev.src === "picture" ? ev.from : null };
+  }
+  // The picture clue says you've crossed when your hips pass the middle of the boat: that's only the middle
+  // of the crossing. With the phone on the boat, find when you really left your spot on the deck and when you
+  // got to the new one (from where your hips were before and after).
+  refine(p) {
+    const xs = (a, b) => this.hips.filter(([tt]) => tt >= a && tt <= b).map(([, x]) => x).sort((u, v) => u - v);
+    const med = (v) => (v.length >= 3 ? v[v.length >> 1] : null);
+    const xOld = med(xs(p.leave - 4, p.leave - 0.8)), xNew = med(xs(p.arrive + 1.5, p.arrive + 2.5));
+    if (xOld == null || xNew == null || Math.abs(xNew - xOld) < 0.08) return;
+    const tol = CROSS_EDGE * Math.abs(xNew - xOld);
+    let leave = null, arrive = null;
+    for (const [tt, x] of this.hips) if (tt <= p.arrive && Math.abs(x - xOld) <= tol) leave = tt;
+    if (leave == null) return;
+    for (const [tt, x] of this.hips) if (tt > leave && Math.abs(x - xNew) <= tol) { arrive = tt; break; }
+    if (arrive != null && arrive - leave < 15) { p.leave = leave; p.arrive = arrive; }
+  }
+  // A big turn with no crossing (rounding a mark): turning the way tacks turn = heading up (upwind),
+  // the other way = bearing away (downwind). Needs a tack first, to know which way that is.
+  courseChange(p) {
+    const side = this.pic.side;
+    if (p.turn == null || Math.abs(p.turn) < 60 || side == null || this.tackTurn == null) return;
+    this.downwind = Math.sign(p.turn) * side !== this.tackTurn;
+  }
+  // Tack or gybe? In a tack the bow turns towards the side you were sitting on; in a gybe it turns away from
+  // it (you sit on the windward side both ways). Which way the phone sees "towards" depends on how it's
+  // mounted, so it's learnt from tacks we're sure of: the ones where you were hiking just before.
+  isGybe(p) {
+    if (p.turn == null || p.from == null) return false;                    // can't tell: call it a tack
+    const before = this.hist.filter(([tt]) => tt >= p.leave - 4 && tt <= p.leave - 1).map(([, h]) => h);
+    const dir = Math.sign(p.turn) * p.from;
+    if (before.length && mean(before) >= GYBE_HIKE) { this.tackTurn = dir; return false; }
+    if (this.tackTurn != null) return dir !== this.tackTurn;
+    // no sure tack yet: upwind the boat heels a little away from you; downwind it's flat or rolls
+    const pre = mean(rollsBetween(p.leave - 4, p.leave - 1));
+    return pre != null && (pre - (boatZero ?? 0)) * p.from < 2.5;
   }
   // Is it really a tack? With the phone on the boat, the gyroscope must agree (sailors also move across
   // the boat in light wind without tacking). Without it, the picture is trusted most.
@@ -920,7 +980,7 @@ class TackTracker {
     const between = (a, b) => this.hist.filter(([tt]) => tt >= a && tt <= b).map(([, h]) => h);
     const before = between(leave - 3, leave - 1.2), lastSecond = between(leave - 1.2, leave);
     const after = between(arrive, arrive + 1.5);
-    const k = { t: +arrive.toFixed(1), cross: arrive - leave, clues: [...p.srcs] };
+    const k = { t: +arrive.toFixed(1), cross: arrive - leave, clues: [...p.srcs], gybe: this.isGybe(p) };
     if (p.turn != null) k.turn = Math.abs(p.turn);
     // body: did you lean out hard before crossing, and hike hard straight away on the new side?
     k.rollBoost = before.length && lastSecond.length ? Math.max(...lastSecond) - mean(before) : null;
@@ -957,8 +1017,9 @@ class TackTracker {
 }
 function tackMessage(k) {
   const secs = `${k.cross.toFixed(1)} seconds`;
+  if (k.gybe) return `Gybe, ${secs}.`;
   if (k.goodRoll && k.cross <= TACK_FAST && k.goodFlatten) return `Great roll tack! ${secs}.`;
-  const fix = !k.goodRoll ? (k.rollHeel != null ? (k.rollHeel < 2 ? "The boat didn't roll. Lean out hard before you cross." : `Only ${Math.round(k.rollHeel)} degrees of roll. Roll it harder before you cross.`) : "Roll it harder before you cross. Lean out with your legs.")
+  const fix = !k.goodRoll ? (k.rollHeel != null ? (k.rollHeel < 2 ? "The boat didn't roll. Lean out hard before you cross." : `Only ${Math.floor(k.rollHeel)} degrees of roll. Roll it harder before you cross.`) : "Roll it harder before you cross. Lean out with your legs.")
     : !k.fastCross ? "Cross faster."
     : k.overFlat ? "Don't over-flatten."
     : !k.goodFlatten ? "Flatten hard on the new side."
@@ -967,6 +1028,7 @@ function tackMessage(k) {
 }
 // one line for the review screen
 function tackLine(k) {
+  if (k.gybe) return `Gybe ${k.cross.toFixed(1)} s` + (k.turn != null ? ` · turned ${Math.round(k.turn)}°` : "");
   const bits = [`Tack ${k.cross.toFixed(1)} s`, `${k.score}/3`];
   if (k.rollHeel != null) bits.push(`rolled ${Math.round(k.rollHeel)}°`);
   if (k.flatTime != null) bits.push(`flat in ${k.flatTime.toFixed(1)} s`);
@@ -1353,6 +1415,7 @@ function detectStep(video, now) {
   let res = null;
   const used = pickAiCrop(video);
   const input = aiInput(video, used);
+  debug.aiView = used;
   try { res = landmarker.detectForVideo(input, now); } catch (e) { debug.errors.push(String(e)); }
   const lm = toFull(res?.landmarks?.[0] || null, used, video), w3 = res?.worldLandmarks?.[0] || null;
   updateTracking(lm, video, now);
@@ -1368,7 +1431,7 @@ function detectStep(video, now) {
     } else recentHikes = [];
     let m = raw;
     if (raw) {
-      smooth = smooth && Math.sign(smooth.hike) === Math.sign(raw.hike) ? smooth : { ...raw };
+      smooth = smooth && Math.abs(smooth.hike - raw.hike) < 25 ? smooth : { ...raw };   // a big jump: start again from it
       for (const key of ["hike", "knee", "headDown"]) {
         if (raw[key] == null) smooth[key] = null;
         else smooth[key] = smooth[key] == null ? raw[key] : smooth[key] + SMOOTH * (raw[key] - smooth[key]);
@@ -1389,9 +1452,11 @@ function detectStep(video, now) {
       else if (now - heelSince > 1500) heelNow = null;
     }
     const before = coach.onScreen;
+    coach.downwind = tacks.downwind;
     const p = coach.update(m, t, heelNow);
-    const tack = tacks.update(m && m.inBoat ? m : null, t, { side: picSide, gyro: filming === "boat" && boat.gyro });
-    if (tacks.pending) coach.lastTackT = t;               // arms move a lot in a tack: don't call it pumping
+    const tack = tacks.update(m && m.inBoat ? m : null, t, { side: picSide, gyro: filming === "boat" && boat.gyro,
+      hipX: filming === "boat" && lm && vis(lm[23]) + vis(lm[24]) > 0.8 ? (lm[23].x + lm[24].x) / 2 : null });
+    if (tacks.pending || tacks.turning) coach.lastTackT = t;   // tacking, or the boat is turning fast
     if (tack) {
       coach.lastTackT = t;
       const at = { line: tackLine(tack), t: +(tack.t - tack.cross).toFixed(1) };
@@ -1506,7 +1571,8 @@ function statsRows(t, full) {
     rows.push(["Hike hold", `${Math.round(hold)}s · best ${Math.round(coach.longestHold)}s`, ""]);
   }
   const last = tacks && tacks.tacks[tacks.tacks.length - 1];
-  if (last || full) rows.push(["Last tack", last ? `${last.cross.toFixed(1)}s · ${last.score}/3` : "–", last ? (last.score >= 2.5 ? "good" : "bad") : ""]);
+  if (last && last.gybe) rows.push(["Last gybe", `${last.cross.toFixed(1)}s`, ""]);
+  else if (last || full) rows.push(["Last tack", last ? `${last.cross.toFixed(1)}s · ${last.score}/3` : "–", last ? (last.score >= 2.5 ? "good" : "bad") : ""]);
   if (coach && full) rows.push(["Wind", cap(coach.wind) + (coach.knots != null ? ` ${Math.round(coach.knots)} kn` : ""), ""]);
   return rows;
 }
@@ -1768,7 +1834,7 @@ function buildSession() {
   const tt = tacks ? tacks.times : [];
   const avgTack = tt.length ? tt.reduce((a, b) => a + b, 0) / tt.length : null;
   if (tt.length) {
-    const ks = tacks.tacks;
+    const ks = tacks.tacks.filter((k) => !k.gybe);
     lines.push(`Tacks: ${tt.length}, average ${avgTack.toFixed(1)} s, fastest ${Math.min(...tt).toFixed(1)} s`);
     lines.push(`  Roll before crossing: ${ks.filter((k) => k.goodRoll).length}/${ks.length} good`);
     const rolled = ks.filter((k) => k.rollHeel != null);
@@ -1778,6 +1844,8 @@ function buildSession() {
     if (flat.length) lines.push(`  Flat again after: average ${mean(flat.map((k) => k.flatTime)).toFixed(1)} s (aim under ${FLAT_FAST} s)`);
     lines.push(`  Tack score: ${(ks.reduce((sum, k) => sum + k.score, 0) / ks.length).toFixed(1)} out of 3`);
   }
+  const gybes = tacks ? tacks.tacks.filter((k) => k.gybe) : [];
+  if (gybes.length) lines.push(`Gybes: ${gybes.length}, average ${mean(gybes.map((k) => k.cross)).toFixed(1)} s`);
   if (coach.hikeTime >= 30) {
     lines.push(`Hiking time: ${(coach.hikeTime / 60).toFixed(1)} minutes`);
     const first = coach.firstMinuteAngle(), last = coach.recentAngle();
@@ -1870,10 +1938,11 @@ function showSummary(s) {
   samples = s.samples || [];
   $("rScore").textContent = s.score + "%";
   // the key numbers in one line
-  const ks = s.tacks || [];
+  const ks = (s.tacks || []).filter((k) => !k.gybe), gy = (s.tacks || []).filter((k) => k.gybe);
   $("rFacts").textContent = [
     `${Math.max(0, Math.round((s.timeInBoat || 0) / 60))} min in the boat`,
     ks.length ? `${ks.length} tack${ks.length > 1 ? "s" : ""}, ${mean(ks.map((k) => k.cross)).toFixed(1)} s on average` : "",
+    gy.length ? `${gy.length} gybe${gy.length > 1 ? "s" : ""}` : "",
     s.summary && s.summary.hold ? `best hike hold ${s.summary.hold} s` : "",
     s.summary ? `${s.summary.wind} wind` : "",
   ].filter(Boolean).join(" · ");
@@ -1907,7 +1976,7 @@ function showSummary(s) {
     const li = document.createElement("li"), b = document.createElement("button");
     if (e.kind === "tack") b.className = "tack";
     const tm = document.createElement("span"); tm.className = "tm"; tm.textContent = clock(e.t - (s.recStartT || 0));
-    const tx = document.createElement("span"); tx.textContent = e.kind === "tack" ? `${e.line}. ${e.text.replace(/^Tack, [\d.]+ seconds\. ?/, "")}` : e.text;
+    const tx = document.createElement("span"); tx.textContent = e.kind === "tack" ? `${e.line}. ${e.text.replace(/^(Tack|Gybe), [\d.]+ seconds\. ?/, "")}` : e.text;
     b.append(tm, tx);
     b.addEventListener("click", () => jumpTo(e.t - 2));
     li.appendChild(b); ul.appendChild(li); replay.moments.push({ t: e.t, el: b });
@@ -1952,7 +2021,7 @@ function setNow(T) {
   const ev = evs[evs.length - 1];
   const smp = nearestSample(s.samples || [], T);
   let text, cls = "";
-  if (ev) { text = ev.kind === "tack" ? `${ev.text}` : ev.text; cls = ev.kind === "tip" ? "bad" : ev.kind === "tack" ? (/Great/.test(ev.text) ? "good" : "bad") : "good"; }
+  if (ev) { text = ev.kind === "tack" ? `${ev.text}` : ev.text; cls = ev.kind === "tip" ? "bad" : ev.kind === "tack" ? (/Great|^Gybe/.test(ev.text) ? "good" : "bad") : "good"; }
   else if (smp && smp[7]) { text = TIPS[smp[7]] || FIX_NAMES[smp[7]]; cls = "bad"; }
   else if (smp) { text = smp[6] === 1 || smp[6] === "1" ? "Good form here. Keep it up!" : "Keep working on it."; cls = smp[6] == 1 ? "good" : "bad"; }
   else text = T < 1 ? "Press play" : "Can't see you here.";
@@ -2066,6 +2135,7 @@ Object.assign(debug, { houghMast, measure, TackTracker, tackMessage, tackLine, C
   autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing, voice });
 Object.defineProperty(debug, "searching", { get: () => searching, set: (v) => { searching = v; } });
 Object.defineProperty(debug, "view", { get: () => crop });
+Object.defineProperty(debug, "startTime", { get: () => startTime });
 Object.defineProperty(debug, "awakeSince", { get: () => awakeSince, set: (v) => { awakeSince = v; } });
 Object.defineProperty(debug, "tacks", { get: () => tacks });
 Object.defineProperty(debug, "coach", { get: () => coach });
