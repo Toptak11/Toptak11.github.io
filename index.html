@@ -140,6 +140,7 @@ body.asleep #tip { background: none; z-index: 2; }
 .scorebox { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .score { font-size: 3.4rem; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
 .facts { color: var(--muted); font-variant-numeric: tabular-nums; }
+.warn { background: #fff1e8; color: #7a2e0b; padding: 10px 12px; border-radius: 10px; }
 .fixlist { display: flex; flex-direction: column; gap: 6px; }
 .fixlist li { background: var(--soft); border-radius: 12px; padding: 11px 13px; display: flex; gap: 12px; align-items: baseline; }
 .fixlist .pct { font-weight: 800; min-width: 3em; font-variant-numeric: tabular-nums; color: var(--bad); }
@@ -286,6 +287,7 @@ body.asleep #tip { background: none; z-index: 2; }
       <div>
         <div class="scorebox"><span class="score" id="rScore">0%</span><span>good form</span><span class="small" id="rCompare"></span></div>
         <p class="facts" id="rFacts"></p>
+        <p class="small warn" id="rPaused" hidden></p>
       </div>
       <div>
         <h2>Work on these first</h2>
@@ -444,13 +446,29 @@ const angleBetween = (a, b) => deg(Math.acos(clamp(dot(a, b) / ((len(a) * len(b)
 // =====================================================================
 //  Voice
 // =====================================================================
+const VOICE_STUCK_MS = 20000;   // nothing the coach says takes this long, even with a few messages queued
 const voice = {
+  startedAt: 0,
   speak(text) {
     if (talk().silent) return;
     debug.spoken.push(text);
-    try { const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; u.volume = 1; u.lang = "en-GB"; speechSynthesis.speak(u); } catch {}
+    try {
+      const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; u.volume = 1; u.lang = "en-GB";
+      speechSynthesis.speak(u); this.startedAt = performance.now();
+    } catch {}
   },
-  busy() { try { return speechSynthesis.speaking; } catch { return false; } },
+  // Tips wait until the coach has finished talking. iPhones sometimes get stuck "talking" after an
+  // interruption (a notification, the screen locking), and then no tip would ever be said again.
+  // So if it has been "talking" for far too long, start the voice afresh.
+  busy() {
+    try {
+      if (speechSynthesis.paused) speechSynthesis.resume();
+      if (!speechSynthesis.speaking) return false;
+      if (performance.now() - this.startedAt < VOICE_STUCK_MS) return true;
+      speechSynthesis.cancel(); debug.voiceResets = (debug.voiceResets || 0) + 1;
+      return false;
+    } catch { return false; }
+  },
 };
 
 // =====================================================================
@@ -677,6 +695,12 @@ class Coach {
     }
     return null;
   }
+  // "Hike harder!" also says your angle and the aim, so you learn what the right angle feels like
+  tipText(tip, m) {
+    const aim = minHikeFor(this.wind);
+    if (tip === "hike" && m && m.hike != null && aim != null) return `Hike harder! ${Math.max(0, Math.round(m.hike))} degrees, aim for ${aim}.`;
+    return TIPS[tip];
+  }
   // speak, show on screen, and keep it for the review screen (with the time, to jump to it in the video)
   say(text, kind = "info", extra = {}) { voice.speak(text); this.onScreen = text; logEvent(kind, text, extra); }
   setWind(wind, message) { this.wind = wind; this.since = {}; this.goodSince = null; this.say(message || `${cap(wind)} wind mode.`, "info"); }
@@ -754,7 +778,7 @@ class Coach {
       const wait = (tip === "rocking" ? 0 : tip === "head" ? HEAD_DOWN_SECONDS : tip === "light_heel" ? 5 : BAD_FORM_SECONDS) *
         strictness().wait * talk().wait;
       if (t - this.since[tip] >= wait && t - (this.lastSaid[tip] ?? -1e9) >= talk().gap) {
-        this.say(TIPS[tip], "tip", { key: tip }); this.lastSaid[tip] = t; this.counts[tip]++; this.goodSince = null; return p;
+        this.say(this.tipText(tip, m), "tip", { key: tip }); this.lastSaid[tip] = t; this.counts[tip]++; this.goodSince = null; return p;
       }
     }
     const info = this.infoMessage(t);
@@ -1225,8 +1249,18 @@ async function preferUltraWide() {
   } catch (e) { debug.errors.push("ultra wide: " + e); }
 }
 async function keepScreenOn() { try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {} }
+// When the app goes into the background mid-session (the screen locked, or another app was opened), the
+// phone stops the camera, so coaching pauses. Count it, so the results can say so and how to avoid it.
+// (Date.now(), not performance.now(): that clock can stop while an iPhone is locked.)
+const PAUSE_MIN_SECONDS = 3;
+let hiddenAt = null, pauses = { n: 0, secs: 0 };
 document.addEventListener("visibilitychange", async () => {
-  if (document.visibilityState !== "visible" || !running) return;
+  if (!running) return;
+  if (document.visibilityState === "hidden") { hiddenAt ??= Date.now(); return; }
+  if (hiddenAt != null) {
+    const secs = (Date.now() - hiddenAt) / 1000; hiddenAt = null;
+    if (secs >= PAUSE_MIN_SECONDS) { pauses.n++; pauses.secs += secs; logEvent("pause", `Paused for ${Math.round(secs)} s`, { secs: Math.round(secs) }); }
+  }
   keepScreenOn();
   const track = stream?.getVideoTracks()[0];
   if (!track || track.readyState === "ended") { try { await startCamera(); } catch (e) { debug.errors.push(String(e)); } }
@@ -1257,7 +1291,7 @@ $("startBtn").addEventListener("click", async () => {
   resetBoatLevel(); boat.turns = []; boat.rolls = []; lastM = null;
   tacks = new TackTracker(); $("clock").textContent = "0:00";
   lastAutosave = 0; holdEnd();
-  sessionId = Date.now(); sessionEvents = [];
+  sessionId = Date.now(); sessionEvents = []; hiddenAt = null; pauses = { n: 0, secs: 0 };
   startTime = performance.now();
   running = true;
   startRecording(sessionId);
@@ -1754,6 +1788,7 @@ function buildSession() {
   const heels = samples.map((r) => r[5]).filter((v) => v !== "").map(Number);
   if (heels.length) lines.push(`Boat heel: average ${Math.round(mean(heels))}°, flat (under ${HEEL_HIKE_MORE}°) ${Math.round((100 * heels.filter((v) => v <= HEEL_HIKE_MORE && v >= -HEEL_COME_IN).length) / heels.length)}% of the time`);
   lines.push(...PRIORITY.filter((k) => coach.counts[k]).map((k) => `"${TIPS[k]}" x${coach.counts[k]}`));
+  if (pauses.n) lines.push(`Paused ${pauses.n} time${pauses.n > 1 ? "s" : ""} (${pauseLength(pauses.secs)}) while the app was in the background`);
   if (coach.counts.hike || coach.counts.heel_hike) lines.push("Did you know? In a study of Laser sailors, hiking less hard cost up to 1.7 km/h and 6 degrees of pointing.");
   const recording = rec.sid === sessionId;
   return {
@@ -1763,7 +1798,7 @@ function buildSession() {
     hasVideo: false, chunks: 0, mime: recording ? rec.mime : "", hikeDelta: strictness().hike,
     // the key numbers for the results screen
     summary: { minutes: +(coach.timeInBoat / 60).toFixed(1), hold: Math.round(coach.longestHold), tacks: tt.length,
-      avgTack: avgTack == null ? null : +avgTack.toFixed(1), wind: coach.wind },
+      avgTack: avgTack == null ? null : +avgTack.toFixed(1), wind: coach.wind, pauses: { ...pauses } },
   };
 }
 
@@ -1829,6 +1864,7 @@ async function stopSession() {
 // =====================================================================
 const replay = { session: null, url: null, blob: null, file: null, moments: [] };
 const EVENT_KINDS = new Set(["tip", "tack", "praise"]);
+const pauseLength = (secs) => (secs < 90 ? `${Math.round(secs)} s` : `${Math.round(secs / 60)} min`);
 function showSummary(s) {
   replay.session = s;
   samples = s.samples || [];
@@ -1841,6 +1877,11 @@ function showSummary(s) {
     s.summary && s.summary.hold ? `best hike hold ${s.summary.hold} s` : "",
     s.summary ? `${s.summary.wind} wind` : "",
   ].filter(Boolean).join(" · ");
+  // the phone locked or the app was left during the session: say how to stop that happening
+  const pz = s.summary && s.summary.pauses;
+  $("rPaused").hidden = !(pz && pz.n);
+  if (pz && pz.n) $("rPaused").textContent = `Coaching stopped for ${pauseLength(pz.secs)} because the screen locked or another app was open. ` +
+    "To keep it on: Settings > Display & Brightness > Auto-Lock > Never while you sail (set it back after).";
   // better or worse than last time?
   $("rCompare").textContent = "";
   db.all("sessions").then((all) => {
@@ -2022,7 +2063,7 @@ $("againBtn").addEventListener("click", () => { $("replay").pause(); $("copyStat
 
 // for testing
 Object.assign(debug, { houghMast, measure, TackTracker, tackMessage, tackLine, Coach, boat, rec, db, drawStats, statsRows,
-  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing });
+  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing, voice });
 Object.defineProperty(debug, "searching", { get: () => searching, set: (v) => { searching = v; } });
 Object.defineProperty(debug, "view", { get: () => crop });
 Object.defineProperty(debug, "awakeSince", { get: () => awakeSince, set: (v) => { awakeSince = v; } });
