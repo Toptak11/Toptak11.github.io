@@ -954,6 +954,8 @@ class Coach {
 //  3. FLATTEN: hike out hard straight away on the new side, so the boat is flat again quickly
 // The numbers are a first guess, to tune with real tacks.
 const TACK_FAST = 2, TACK_OK = 3.5;   // crossing time, seconds: from leaving your spot on the deck to getting to the new one
+const CROSS_MIN = 0.7;               // nobody crosses faster: a shorter time means the AI only saw the middle of it
+const crossTime = (k) => (k.timed === false ? null : k.cross);   // null: we didn't see the whole crossing
 const ROLL_GOOD = 8;                  // body: lean jumps up this much (degrees) in the last second before crossing
 const FLATTEN_GOOD = 25;              // body: reach this hiking angle (degrees) within 1.5 s on the new side...
 const FLATTEN_GAIN = 10;              // ...or lean out this much more than when you arrived
@@ -1014,7 +1016,7 @@ class TackTracker {
     this.leg = "up"; this.legCand = null; this.legSaid = null; this.learn = [];   // upwind, reaching or downwind
   }
   get downwind() { return this.leg === "down"; }
-  get times() { return this.tacks.filter((k) => !k.gybe).map((k) => k.cross); }
+  get times() { return this.tacks.filter((k) => !k.gybe && k.timed !== false).map((k) => k.cross); }
   get turning() { return this.turnDet.start != null; }
   // 3D body direction -> +1 (same side as when we started) or -1 (the other side)
   azSide(az) {
@@ -1172,30 +1174,33 @@ class TackTracker {
         }
       }
     }
-    k.fastCross = k.cross <= TACK_OK;
-    k.score = (k.goodRoll ? 1 : 0) + (k.cross <= TACK_FAST ? 1 : k.fastCross ? 0.5 : 0) + (k.goodFlatten ? 1 : 0);
+    k.timed = k.cross >= CROSS_MIN;
+    k.fastCross = !k.timed || k.cross <= TACK_OK;                  // no time: don't tell them to cross faster
+    k.score = (k.goodRoll ? 1 : 0) + (!k.timed ? 0.5 : k.cross <= TACK_FAST ? 1 : k.fastCross ? 0.5 : 0) + (k.goodFlatten ? 1 : 0);
     this.tacks.push(k);
     return k;
   }
 }
 function tackMessage(k) {
-  const secs = `${k.cross.toFixed(1)} seconds`;
-  if (k.gybe) return `Gybe, ${secs}.`;
-  if (k.goodRoll && k.cross <= TACK_FAST && k.goodFlatten) return `Great roll tack! ${secs}.`;
+  const c = crossTime(k), secs = c == null ? null : `${c.toFixed(1)} seconds`;
+  if (k.gybe) return secs ? `Gybe, ${secs}.` : "Gybe.";
+  if (k.goodRoll && c != null && c <= TACK_FAST && k.goodFlatten) return `Great roll tack! ${secs}.`;
   const fix = !k.goodRoll ? (k.rollHeel != null ? (k.rollHeel < 2 ? "The boat didn't roll. Lean out hard before you cross." : `Only ${Math.floor(k.rollHeel)} degrees of roll. Roll it harder before you cross.`) : "Roll it harder before you cross. Lean out with your legs.")
     : !k.fastCross ? "Cross faster."
     : k.overFlat ? "Don't over-flatten."
     : !k.goodFlatten ? "Flatten hard on the new side."
+    : c == null ? "Good roll and flatten."
     : "Cross a little faster.";
-  return `Tack, ${secs}. ${fix}`;
+  return secs ? `Tack, ${secs}. ${fix}` : `Tack. ${fix}`;
 }
 // one line for the review screen
 function tackLine(k) {
   const speed = [];
   if (k.speedLoss != null) speed.push(`lost ${k.speedLoss.toFixed(1)} kn`);
   if (k.speedDone && k.speedBefore != null) speed.push(k.backIn != null ? `back to speed in ${Math.round(k.backIn)} s` : "slow to get back to speed");
-  if (k.gybe) return [`Gybe ${k.cross.toFixed(1)} s`, ...(k.turn != null ? [`turned ${Math.round(k.turn)}°`] : []), ...speed].join(" · ");
-  const bits = [`Tack ${k.cross.toFixed(1)} s`, `${k.score}/3`];
+  const c = crossTime(k), secs = c == null ? "" : ` ${c.toFixed(1)} s`;
+  if (k.gybe) return [`Gybe${secs}`, ...(k.turn != null ? [`turned ${Math.round(k.turn)}°`] : []), ...speed].join(" · ");
+  const bits = [`Tack${secs}`, `${k.score}/3`];
   if (k.rollHeel != null) bits.push(`rolled ${Math.round(k.rollHeel)}°`);
   if (k.flatTime != null) bits.push(`flat in ${k.flatTime.toFixed(1)} s`);
   if (k.turn != null) bits.push(`turned ${Math.round(k.turn)}°`);
@@ -1745,8 +1750,9 @@ function statsRows(t, full) {
     rows.push(["Hike hold", `${Math.round(hold)}s · best ${Math.round(coach.longestHold)}s`, ""]);
   }
   const last = tacks && tacks.tacks[tacks.tacks.length - 1];
-  if (last && last.gybe) rows.push(["Last gybe", `${last.cross.toFixed(1)}s`, ""]);
-  else if (last || full) rows.push(["Last tack", last ? `${last.cross.toFixed(1)}s · ${last.score}/3` : "–", last ? (last.score >= 2.5 ? "good" : "bad") : ""]);
+  const lastSecs = last && crossTime(last) != null ? `${crossTime(last).toFixed(1)}s` : "–";
+  if (last && last.gybe) rows.push(["Last gybe", lastSecs, ""]);
+  else if (last || full) rows.push(["Last tack", last ? `${lastSecs} · ${last.score}/3` : "–", last ? (last.score >= 2.5 ? "good" : "bad") : ""]);
   if (coach && full) rows.push(["Wind", cap(coach.wind) + (coach.knots != null ? ` ${Math.round(coach.knots)} kn` : ""), ""]);
   return rows;
 }
@@ -2089,11 +2095,11 @@ function buildSession() {
     `Longest hike hold: ${Math.round(coach.longestHold)} seconds`,
     `Wind: ${cap(coach.wind)}${coach.knots != null ? ` (${Math.round(coach.knots)} kn from the ${coach.windSource || "forecast"})` : ""}`,
   ];
-  const tt = tacks ? tacks.times : [];
-  const avgTack = tt.length ? tt.reduce((a, b) => a + b, 0) / tt.length : null;
-  if (tt.length) {
+  const tt = tacks ? tacks.times : [], nTacks = tacks ? tacks.tacks.filter((k) => !k.gybe).length : 0;
+  const avgTack = mean(tt);
+  if (nTacks) {
     const ks = tacks.tacks.filter((k) => !k.gybe);
-    lines.push(`Tacks: ${tt.length}, average ${avgTack.toFixed(1)} s, fastest ${Math.min(...tt).toFixed(1)} s`);
+    lines.push(`Tacks: ${nTacks}` + (tt.length ? `, average ${avgTack.toFixed(1)} s, fastest ${Math.min(...tt).toFixed(1)} s` : ""));
     lines.push(`  Roll before crossing: ${ks.filter((k) => k.goodRoll).length}/${ks.length} good`);
     const rolled = ks.filter((k) => k.rollHeel != null);
     if (rolled.length) lines.push(`  Boat roll in the tack: average ${Math.round(mean(rolled.map((k) => k.rollHeel)))}° (aim ${ROLL_HEEL_GOOD}°+)`);
@@ -2103,13 +2109,14 @@ function buildSession() {
     lines.push(`  Tack score: ${(ks.reduce((sum, k) => sum + k.score, 0) / ks.length).toFixed(1)} out of 3`);
   }
   const sp = speedSummary();
-  if (tt.length) {
+  if (nTacks) {
     const ks = tacks.tacks.filter((k) => !k.gybe && k.speedLoss != null), backs = ks.filter((k) => k.backIn != null);
     if (ks.length) lines.push(`  Speed in tacks: lost ${mean(ks.map((k) => k.speedLoss)).toFixed(1)} kn on average` +
       (backs.length ? `, back to speed in ${mean(backs.map((k) => k.backIn)).toFixed(1)} s` : "") + (backs.length < ks.length ? ` (${ks.length - backs.length} slow to get going)` : ""));
   }
   const gybes = tacks ? tacks.tacks.filter((k) => k.gybe) : [];
-  if (gybes.length) lines.push(`Gybes: ${gybes.length}, average ${mean(gybes.map((k) => k.cross)).toFixed(1)} s`);
+  const gt = gybes.map(crossTime).filter((c) => c != null);
+  if (gybes.length) lines.push(`Gybes: ${gybes.length}` + (gt.length ? `, average ${mean(gt).toFixed(1)} s` : ""));
   if (sp) lines.push("Speed: " + [sp.up != null ? `${sp.up.toFixed(1)} kn average upwind` : "", sp.reach != null ? `${sp.reach.toFixed(1)} kn reaching` : "",
     sp.down != null ? `${sp.down.toFixed(1)} kn downwind` : "", `top ${sp.top.toFixed(1)} kn`].filter(Boolean).join(", "));
   if (windDir.src === "tacks") lines.push(`Wind direction (from your tacks): ${COMPASS[Math.round(windDir.from / 22.5) % 16]}`);
@@ -2219,7 +2226,7 @@ function showSummary(s) {
   const ks = (s.tacks || []).filter((k) => !k.gybe), gy = (s.tacks || []).filter((k) => k.gybe);
   $("rFacts").textContent = [
     `${Math.max(0, Math.round((s.timeInBoat || 0) / 60))} min in the boat`,
-    ks.length ? `${ks.length} tack${ks.length > 1 ? "s" : ""}, ${mean(ks.map((k) => k.cross)).toFixed(1)} s on average` : "",
+    ks.length ? `${ks.length} tack${ks.length > 1 ? "s" : ""}` + (ks.some((k) => crossTime(k) != null) ? `, ${mean(ks.map(crossTime).filter((c) => c != null)).toFixed(1)} s on average` : "") : "",
     gy.length ? `${gy.length} gybe${gy.length > 1 ? "s" : ""}` : "",
     s.summary && s.summary.hold ? `best hike hold ${s.summary.hold} s` : "",
     s.summary && s.summary.speed && s.summary.speed.up != null ? `${s.summary.speed.up.toFixed(1)} kn upwind` : "",
