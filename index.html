@@ -691,6 +691,7 @@ function learnWind(k) {
 const SKELETON = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[0,7],[0,8]];
 const vis = (p) => (p && p.visibility != null ? p.visibility : 1);
 const LEGS_MIN = 0.45;      // thighs shorter than this part of your back are the AI guessing hidden legs
+const LEAN_MAX = 100;       // your back can't point below level in a dinghy: a lean past this is the AI muddling you up
 const OUT_MEMORY = 3000;    // ms to keep using the last good "out" direction
 let lastOut = null;
 // The AI also "finds" body points outside the picture, sure of itself. Those are guesses: count them as unseen.
@@ -709,6 +710,7 @@ function measure(lm2d, w3d) {
   const m = { knee: null, headDown: null, inBoat: true };
 
   const lean = angleBetween(torso, up);                                  // 0 = sitting upright
+  if (lean > LEAN_MAX) return null;                                      // shoulders well below your hips: a bad look
   const kneeVis = (vis(lm2d[25]) + vis(lm2d[26])) / 2;
   const thigh = sub(mid(W(25), W(26)), hip);
   const flat = (v) => sub(v, scale(up, dot(v, up)));                     // remove the up/down part
