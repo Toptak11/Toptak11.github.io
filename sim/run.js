@@ -1,12 +1,14 @@
 // Runs the real app on a simulated sailing session and scores it against the truth.
-//   node sim/run.js <upwind|light|downwind|race> [seed] [app folder]
+//   node sim/run.js <upwind|light|downwind|race|trapezoid> [seed] [app folder]
 // Options (environment): SIM_NOISE=2 twice the AI jitter; SIM_PITCH=25 phone tilted 25° down;
-//   SIM_CAMERA=user selfie camera facing the sailor; SIM_GPS=off|nospeed no GPS, or GPS without its own speed
+//   SIM_CAMERA=user selfie camera facing the sailor; SIM_GPS=off|nospeed no GPS, or GPS without its own speed;
+//   SIM_WIND=off no forecast, or SIM_WIND=60 a forecast wind direction 60° wrong (the app must learn it from tacks)
 const { chromium } = require("playwright");
 const fs = require("fs"), { spawn } = require("child_process");
 const SIM = __dirname;
 const [scenario = "upwind", seedArg = "12345", repo = require("path").join(__dirname, "..")] = process.argv.slice(2);
-const WIND = { upwind: "strong", light: "light", downwind: "strong", race: "strong" }[scenario];
+const WIND = { upwind: "strong", light: "light", downwind: "strong", race: "strong", trapezoid: "strong" }[scenario];
+const WIND_FROM = { upwind: 315, light: 315, race: 315, downwind: 210, trapezoid: 315 }[scenario];          // as in sailor.js
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
@@ -30,7 +32,10 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     speechSynthesis.cancel = () => { busyUntil = 0; };
   }, [scenario, Number(seedArg), WIND, Number(E.SIM_NOISE || 1), Number(E.SIM_PITCH || 0), E.SIM_CAMERA || "environment", E.SIM_GPS || "on"]);
   await ctx.addInitScript({ path: `${SIM}/sailor.js` });
-  await ctx.route(/cdn\.jsdelivr\.net|storage\.googleapis\.com|open-meteo/, (r) => r.abort());
+  await ctx.route(/cdn\.jsdelivr\.net|storage\.googleapis\.com/, (r) => r.abort());
+  // the forecast: the true wind direction (or off, or wrong by SIM_WIND degrees)
+  await ctx.route(/open-meteo/, (r) => (E.SIM_WIND === "off" ? r.abort() : r.fulfill({ status: 200, headers: { "content-type": "application/json", "access-control-allow-origin": "*" },
+    body: JSON.stringify({ current: { wind_speed_10m: 14, wind_gusts_10m: 18, wind_direction_10m: (WIND_FROM + Number(E.SIM_WIND || 0) + 360) % 360 } }) })));
   await ctx.route(/cdn\.jsdelivr\.net\/npm\/@mediapipe\/tasks-vision@[\d.]+\/vision_bundle\.mjs/, (r) =>
     r.fulfill({ status: 200, body: fs.readFileSync(`${SIM}/fake_bundle.mjs`), headers: { "content-type": "text/javascript", "access-control-allow-origin": "*" } }));
   const page = await ctx.newPage();
@@ -39,6 +44,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.click("#startBtn");
   await page.waitForSelector("#coach:not([hidden])", { timeout: 30000 }).catch(async (e) => { console.log(await page.textContent("#status"), JSON.stringify(await page.evaluate(() => window.coachDebug.errors)), errs); throw e; });
   const end = await page.evaluate(() => window.__sim.truth.end);
+  // upwind / reaching / downwind as the app sees it, twice a second
+  await page.evaluate(() => { window.__legs = []; setInterval(() => { const D = window.coachDebug; if (D.tacks) window.__legs.push([(performance.now() - D.startTime) / 1000, D.tacks.leg]); }, 500); });
   process.stderr.write(`${scenario}: ${end.toFixed(0)} s of sailing...\n`);
   await page.waitForFunction((end) => (performance.now() - window.coachDebug.startTime) / 1000 > end + 2, end, { timeout: (end + 60) * 1000, polling: 1000 });
 
@@ -62,20 +69,21 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     };
     const upSpeeds = [];
     const afterTurn = (t) => [...S.truth.tacks, ...S.truth.gybes].some((x) => t >= x.t0 && t <= x.t + 12);   // the app leaves these out too
-    for (let t = 0; t < S.truth.end; t += 0.5) if (!afterTurn(t) && S.truth.steady.some((g) => t >= g.from && t <= g.to && !/running/.test(g.note || ""))) upSpeeds.push(S.speed(t));
+    for (let t = 0; t < S.truth.end; t += 0.5) if (!afterTurn(t) && S.truth.steady.some((g) => t >= g.from && t <= g.to && !/running|reaching/.test(g.note || ""))) upSpeeds.push(S.speed(t));
     return {
       speedLine: s.lines.find((l) => /^Speed/.test(l)) || "", tackSpeedLine: s.lines.find((l) => /Speed in tacks/.test(l)) || "",
       upTruth: upSpeeds.length ? upSpeeds.reduce((a, b) => a + b, 0) / upSpeeds.length : null,
       truth: { ...S.truth, tacks: S.truth.tacks.map((x) => ({ ...x, deck: S.crossTime(x.start, x.t), spd: spd(x) })), gybes: S.truth.gybes.map((x) => ({ ...x, deck: S.crossTime(x.start, x.t), spd: spd(x) })) }, stats: S.stats, tacks: D.tacks.tacks, rejected: D.rejectedTacks || [],
-      events: s.events.filter((e) => e.kind !== "info" || /Gybe|gybe/.test(e.text)), spoken: D.spoken, err, errors: D.errors,
+      events: s.events.filter((e) => e.kind !== "info" || /Gybe|gybe|^(Upwind|Downwind|Reaching)\./.test(e.text)), spoken: D.spoken, err, errors: D.errors,
       samples: smp.length, heelSamples: smp.filter((x) => x.heel != null).length,
+      legs: window.__legs, windDir: { ...D.windDir }, windFrom: S.windFrom,
     };
   });
   await b.close(); server.kill();
 
   // ---- score ----
   const stat = (xs) => { if (!xs.length) return "no data"; const m = xs.reduce((a, b) => a + b, 0) / xs.length; const mae = xs.reduce((a, b) => a + Math.abs(b), 0) / xs.length; return `average error ${mae.toFixed(1)}°, bias ${m >= 0 ? "+" : ""}${m.toFixed(1)}° (${xs.length} readings)`; };
-  const opts = ["NOISE", "PITCH", "CAMERA", "GPS"].filter((k) => E["SIM_" + k]).map((k) => `${k.toLowerCase()} ${E["SIM_" + k]}`);
+  const opts = ["NOISE", "PITCH", "CAMERA", "GPS", "WIND"].filter((k) => E["SIM_" + k]).map((k) => `${k.toLowerCase()} ${E["SIM_" + k]}`);
   console.log(`\n=== ${scenario} (seed ${seedArg}${opts.length ? ", " + opts.join(", ") : ""}) ${repo.includes("before") ? "BEFORE" : "NEW"} ===`);
   console.log(`AI calls ${R.stats.calls}, missed ${R.stats.missed}, out of view ${R.stats.outOfView}`);
   console.log(`Hiking angle: ${stat(R.err.hike)}`);
@@ -102,6 +110,15 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const trap = R.truth.traps.find((g) => k.t >= g.from - 2 && k.t <= g.to + 2);
     console.log(`FALSE  tack at ${k.t}${trap ? ` (during: ${trap.kind})` : ""}, clues ${k.clues.join("+")}`);
   }
+  // upwind or downwind: right on the steady stretches (from 12 s in: the app needs a few seconds of course)
+  const legTruth = (t) => { const g = R.truth.steady.find((g) => t >= g.from && t <= g.to); return !g || /rounding|bearing|heading up/.test(g.note || "") ? null : /running/.test(g.note || "") ? "down" : /reaching/.test(g.note || "") ? "reach" : "up"; };
+  const changes = R.truth.steady.filter((g, i, a) => i && legTruth(g.from + 0.1) !== legTruth(a[i - 1].from + 0.1)).map((g) => g.from);
+  const judged = R.legs.filter(([t]) => t > 12 && legTruth(t) && !changes.some((c) => t >= c && t < c + 12));
+  const wrongLeg = judged.filter(([t, leg]) => leg !== legTruth(t));
+  const spans = []; for (const [t, leg] of wrongLeg) { const l = spans[spans.length - 1]; if (l && t - l.to < 1.5 && l.leg === leg) l.to = t; else spans.push({ from: t, to: t, leg, truth: legTruth(t) }); }
+  console.log(`Upwind/downwind: right ${judged.length ? Math.round((100 * (judged.length - wrongLeg.length)) / judged.length) : "–"}% of the time` +
+    (spans.length ? `; wrong: ${spans.map((x) => `${x.from.toFixed(0)}-${x.to.toFixed(0)}s said ${x.leg} (was ${x.truth})`).join(", ")}` : "") +
+    `. Wind: ${R.windDir.from == null ? "unknown" : `${Math.round(R.windDir.from)}° (${R.windDir.src})`}, true ${R.windFrom}°`);
   if (R.speedLine) console.log(R.speedLine + (R.upTruth != null ? `   (true upwind ${R.upTruth.toFixed(1)} kn)` : ""));
   if (R.tackSpeedLine) console.log(R.tackSpeedLine.trim());
   console.log(`Tacks/gybes: ${found}/${all.length} found, ${extra.length} false. Rejected: ${JSON.stringify(R.rejected)}`);

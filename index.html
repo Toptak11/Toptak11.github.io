@@ -553,11 +553,13 @@ const KN = 1.943844;                  // m/s -> knots
 const BACK_TO_SPEED = 0.9;            // back to speed = 90% of the speed before the tack
 const SLOW_BUILD_SECONDS = 10;        // longer than this to get back to speed after a tack: say so (light wind: 15)
 const TACK_SPEED_WAIT = 20;           // not back to speed this long after the tack: just "slow"
-const gps = { watch: null, fixes: [], prev: null, last: -1e9, top: 0, sum: { up: [0, 0], down: [0, 0] }, sumT: null };
+const gps = { watch: null, fixes: [], prev: null, last: -1e9, top: 0, sum: { up: [0, 0], reach: [0, 0], down: [0, 0] }, sumT: null, courses: [], pos: [] };
 const median = (xs) => { if (!xs.length) return null; const v = [...xs].sort((a, b) => a - b); return v[v.length >> 1]; };
 function startGps() {
   stopGps();
-  Object.assign(gps, { fixes: [], prev: null, last: -1e9, top: 0, sum: { up: [0, 0], down: [0, 0] }, sumT: null });
+  Object.assign(gps, { fixes: [], prev: null, last: -1e9, top: 0, sum: { up: [0, 0], reach: [0, 0], down: [0, 0] }, sumT: null, courses: [], pos: [] });
+  // the wind direction: the forecast's to start with (not in a near calm: then it swings about)
+  Object.assign(windDir, forecast && forecast.deg != null && forecast.knots >= 4 ? { from: forecast.deg, src: "forecast" } : { from: null, src: null });
   if (filming !== "boat" || !navigator.geolocation) return;      // a coach's phone: its speed isn't yours
   try {
     gps.watch = navigator.geolocation.watchPosition(onFix, (e) => { debug.gpsError = e && (e.code === 1 ? "denied" : e.message); },
@@ -578,12 +580,26 @@ function onFix(pos) {
   if (v == null || !(c.accuracy <= 30) || v * KN > 25) return;   // a bad fix (an ILCA doesn't do 25 knots)
   gps.fixes.push([t, v * KN]); gps.last = t;
   while (gps.fixes.length && t - gps.fixes[0][0] > 120) gps.fixes.shift();
+  // your course: the GPS's own, or the way you moved over the last 5 seconds (only when moving: a stopped
+  // boat has no course). The positions are kept for a few seconds only, and never saved.
+  gps.pos.push([t, c.latitude, c.longitude]);
+  while (gps.pos.length && t - gps.pos[0][0] > 8) gps.pos.shift();
+  let course = c.heading != null && c.heading >= 0 ? c.heading : null;
+  if (course == null) {
+    const p0 = gps.pos.find(([tt]) => t - tt <= 6 && t - tt >= 4);
+    if (p0) {
+      const dy = (c.latitude - p0[1]) * 111320, dx = (c.longitude - p0[2]) * 111320 * Math.cos(rad(c.latitude));
+      if (Math.hypot(dx, dy) >= 6) course = (deg(Math.atan2(dx, dy)) + 360) % 360;
+    }
+  }
+  if (course != null && v * KN >= 1.5) gps.courses.push([t, course]);
+  while (gps.courses.length && t - gps.courses[0][0] > 60) gps.courses.shift();
   const now = speedNow(t);
   if (now != null) {
     gps.top = Math.max(gps.top, now);
     const dt = gps.sumT == null ? 0 : Math.min(t - gps.sumT, 3); gps.sumT = t;
-    // average speed, upwind and downwind (not just after a tack, and not when stopped)
-    if (now > 0.8 && tacks && !tacks.pending && t - tacks.lastTackT > 12) { const a = gps.sum[tacks.downwind ? "down" : "up"]; a[0] += now * dt; a[1] += dt; }
+    // average speed upwind, reaching and downwind (not just after a tack, and not when stopped)
+    if (now > 0.8 && tacks && !tacks.pending && t - tacks.lastTackT > 12) { const a = gps.sum[tacks.leg]; a[0] += now * dt; a[1] += dt; }
   }
   if (tacks) for (const k of tacks.tacks) if (!k.speedDone && tackSpeed(k, t)) tackSpeedSaid(k);
 }
@@ -622,6 +638,51 @@ function tackSpeedSaid(k) {
   const text = k.backIn == null ? "Slow out of that tack. Bear away a little to build speed, then point."
     : `Slow out of that tack: ${Math.round(k.backIn)} seconds to get back to speed. Bear away a little to build speed first.`;
   if (pref.checks.tacks) coach.say(text, "tip"); else logEvent("tip", text);
+}
+
+// =====================================================================
+//  Upwind, reaching or downwind (phone on your own boat): your GPS course against the wind direction.
+//  The wind direction comes from the forecast at first, then from your own tacks: the wind blows from
+//  halfway between your two upwind courses (for a gybe: halfway between your two downwind courses, turned round).
+// =====================================================================
+const UPWIND_MAX = 70, DOWNWIND_MIN = 130;   // degrees off the wind: under 70 upwind, over 130 downwind, reaching between
+const LEG_HYST = 8;                          // this much past the edge to switch back (no flip-flopping on the edge)
+const LEG_SETTLE = 6;                        // seconds on the new course before we believe it
+const LEG_SAY = { up: "Upwind.", reach: "Reaching.", down: "Downwind." };
+const LEG_NAME = { up: "upwind", reach: "reaching", down: "downwind" };
+const windDir = { from: null, src: null };   // where the wind blows from (degrees); src: "forecast" or "tacks"
+const angDiff = (a, b) => ((((a - b) % 360) + 540) % 360) - 180;          // -180..180
+const between2 = (a, b) => (a + angDiff(b, a) / 2 + 360) % 360;          // halfway between two directions
+// your course over the ground (degrees) between times a and b, if it was steady
+function courseIn(a, b) {
+  const cs = gps.courses.filter(([tt]) => tt >= a && tt <= b).map(([, c]) => rad(c));
+  if (cs.length < 2) return null;
+  const s = cs.reduce((x, c) => x + Math.sin(c), 0), c = cs.reduce((x, c) => x + Math.cos(c), 0);
+  if (Math.hypot(s, c) < 0.85 * cs.length) return null;                   // all over the place: turning
+  return (deg(Math.atan2(s, c)) + 360) % 360;
+}
+// degrees off the wind: 0 = straight into it, 180 = dead downwind
+function offWind(a, b) {
+  const c = courseIn(a, b);
+  return c == null || windDir.from == null ? null : Math.abs(angDiff(c, windDir.from));
+}
+function legFor(off, now) {
+  if (off == null) return null;
+  if (off < UPWIND_MAX + (now === "up" ? LEG_HYST : 0)) return "up";
+  if (off > DOWNWIND_MIN - (now === "down" ? LEG_HYST : 0)) return "down";
+  return "reach";
+}
+// after a tack or gybe: the wind from your courses before and after it
+function learnWind(k) {
+  const leave = k.t - k.cross;
+  const before = courseIn(leave - 10, leave - 2), after = courseIn(k.t + 4, k.t + 12);
+  if (before == null || after == null) return;
+  const turn = Math.abs(angDiff(after, before));
+  if (turn > 140 || turn < (k.gybe ? 25 : 60)) return;                    // not a clean tack or gybe
+  const from = (between2(before, after) + (k.gybe ? 180 : 0)) % 360;
+  // a second tack: move halfway to it (the wind shifts), but don't let one odd tack throw it out
+  windDir.from = windDir.src === "tacks" ? (windDir.from + 0.5 * angDiff(from, windDir.from) + 360) % 360 : from;
+  windDir.src = "tacks";
 }
 
 // =====================================================================
@@ -947,8 +1008,10 @@ class TackTracker {
   constructor() {
     this.pic = new SideSwitch(); this.body = new SideSwitch(); this.turnDet = new TurnDetector();
     this.refAz = null; this.hist = []; this.pending = null; this.tacks = []; this.lastTackT = -1e9;
-    this.hips = []; this.tackTurn = null; this.downwind = false;
+    this.hips = []; this.tackTurn = null;
+    this.leg = "up"; this.legCand = null; this.legSaid = null; this.learn = [];   // upwind, reaching or downwind
   }
+  get downwind() { return this.leg === "down"; }
   get times() { return this.tacks.filter((k) => !k.gybe).map((k) => k.cross); }
   get turning() { return this.turnDet.start != null; }
   // 3D body direction -> +1 (same side as when we started) or -1 (the other side)
@@ -972,18 +1035,21 @@ class TackTracker {
     if (e2) this.evidence({ ...e2, src: "body" });
     const e3 = cue.gyro ? this.turnDet.update(t) : null;
     if (e3) this.evidence({ leave: e3.start, arrive: e3.end, turn: e3.turn, src: "gyro" });
+    this.followCourse(t);
+    this.learn = this.learn.filter((k) => (t >= k.t + 12 ? (learnWind(k), false) : true));
     const p = this.pending;
     if (p && t >= p.arrive + 2.5 && (!cue.gyro || p.srcs.has("gyro") || t >= p.arrive + 6)) {
       this.pending = null;
       if (!this.believe(p, cue)) {
         (debug.rejectedTacks ||= []).push({ at: +p.arrive.toFixed(1), clues: [...p.srcs] });
-        this.courseChange(p);
+        this.courseChange(p, t);
         return null;
       }
       this.refine(p);
       this.lastTackT = p.arrive;
       const k = this.judge(p, cue);
-      this.downwind = k.gybe;                     // after a gybe you're going downwind; after a tack, upwind
+      this.leg = k.gybe ? "down" : "up"; this.legCand = null;   // after a gybe you're going downwind; after a tack, upwind
+      if (p.sure) this.learn.push(k);             // sure it was a tack (or a gybe): learn the wind from it
       return k;
     }
     return null;
@@ -1017,20 +1083,42 @@ class TackTracker {
   }
   // A big turn with no crossing (rounding a mark): turning the way tacks turn = heading up (upwind),
   // the other way = bearing away (downwind). Needs a tack first, to know which way that is.
-  courseChange(p) {
+  courseChange(p, t) {
     const side = this.pic.side;
+    if (windDir.from != null && gps.courses.some(([tt]) => tt >= t - 4)) return;   // the GPS course and the wind tell us better (a reach too)
     if (p.turn == null || Math.abs(p.turn) < 60 || side == null || this.tackTurn == null) return;
-    this.downwind = Math.sign(p.turn) * side !== this.tackTurn;
+    const leg = Math.sign(p.turn) * side !== this.tackTurn ? "down" : "up";
+    if (leg !== this.leg) this.leg = this.legSaid = leg;
+  }
+  // Upwind, reaching or downwind from your GPS course and the wind (not during a tack: it sets it itself).
+  // legSaid: a change the coach should say (rounding a mark, or when we find out at the start).
+  followCourse(t) {
+    if (this.pending || this.turning || t - this.lastTackT < 10) { this.legCand = null; return; }
+    let leg = legFor(offWind(t - 5, t), this.leg);
+    // only the forecast's wind (it can be wrong): someone hiking hard isn't running downwind
+    if (leg === "down" && windDir.src === "forecast" && mean(this.hist.filter(([tt]) => tt >= t - 10).map(([, h]) => h)) >= GYBE_HIKE) leg = null;
+    if (leg == null || leg === this.leg) { this.legCand = null; return; }
+    if (!this.legCand || this.legCand.leg !== leg) { this.legCand = { leg, t }; return; }
+    if (t - this.legCand.t < LEG_SETTLE) return;
+    this.leg = this.legSaid = leg; this.legCand = null;
   }
   // Tack or gybe? In a tack the bow turns towards the side you were sitting on; in a gybe it turns away from
   // it (you sit on the windward side both ways). Which way the phone sees "towards" depends on how it's
   // mounted, so it's learnt from tacks we're sure of: the ones where you were hiking just before.
   isGybe(p) {
-    if (p.turn == null || p.from == null) return false;                    // can't tell: call it a tack
     const before = this.hist.filter(([tt]) => tt >= p.leave - 4 && tt <= p.leave - 1).map(([, h]) => h);
-    const dir = Math.sign(p.turn) * p.from;
-    if (before.length && mean(before) >= GYBE_HIKE) { this.tackTurn = dir; return false; }
-    if (this.tackTurn != null) return dir !== this.tackTurn;
+    const dir = p.turn != null && p.from != null ? Math.sign(p.turn) * p.from : null;
+    if (before.length && mean(before) >= GYBE_HIKE) { if (dir != null) this.tackTurn = dir; p.sure = true; return false; }
+    if (dir != null && this.tackTurn != null) { p.sure = true; return dir !== this.tackTurn; }
+    // the GPS: a tack starts from upwind, a gybe from downwind
+    const off = offWind(p.leave - 8, p.leave - 1.5);
+    if (off != null && (off < 75 || off > 105)) {
+      const gybe = off > 105;
+      p.sure = windDir.src === "tacks" || off < 55 || off > 125;           // the forecast's wind: only when it's clear
+      if (p.sure && dir != null) this.tackTurn = gybe ? -dir : dir;
+      return gybe;
+    }
+    if (dir == null) return false;                                         // can't tell: call it a tack
     // no sure tack yet: upwind the boat heels a little away from you; downwind it's flat or rolls
     const pre = mean(rollsBetween(p.leave - 4, p.leave - 1));
     return pre != null && (pre - (boatZero ?? 0)) * p.from < 2.5;
@@ -1206,7 +1294,8 @@ async function loadForecast() {
   if (!r.ok) throw new Error("forecast " + r.status);
   const d = await r.json();
   const c = d.current;
-  forecast = { knots: Number(c.wind_speed_10m), gusts: Number(c.wind_gusts_10m), dir: COMPASS[Math.round(c.wind_direction_10m / 22.5) % 16] };
+  const d10 = Number(c.wind_direction_10m);
+  forecast = { knots: Number(c.wind_speed_10m), gusts: Number(c.wind_gusts_10m), dir: COMPASS[Math.round(d10 / 22.5) % 16], deg: isNaN(d10) ? null : d10 };
   return forecast;
 }
 function showForecast() {
@@ -1543,6 +1632,7 @@ function detectStep(video, now) {
       if (pref.checks.tacks) coach.say(tackMessage(tack), "tack", at);
       else logEvent("tack", tackMessage(tack), at);           // tack tips off: still listed in the results
     }
+    if (tacks.legSaid) { coach.say(LEG_SAY[tacks.legSaid], "info"); tacks.legSaid = null; }   // rounded a mark
     if (coach.onScreen !== before) tipShownAt = t;
     if (m && m.inBoat && t - lastSample >= 0.2) {
       samples.push([t.toFixed(1), coach.wind, coach.knots == null ? "" : Math.round(coach.knots), Math.round(m.hike),
@@ -1646,7 +1736,7 @@ function statsRows(t, full) {
   else rows.push(["Boat heel", hv == null ? "–" : hv === 0 ? "flat" : `${Math.abs(hv)}° ${hv > 0 ? "away" : "to you"}`,
     hv == null ? "" : HEEL_TIPS.some((k) => lastP.has(k)) ? "bad" : "good"]);
   const v = running ? speedNow(t) : null;
-  if (v != null) rows.push(["Speed", `${v.toFixed(1)} kn`, ""]);
+  if (v != null) rows.push(["Speed", `${v.toFixed(1)} kn` + (tacks && windDir.from != null ? ` ${LEG_NAME[tacks.leg]}` : ""), ""]);
   if (coach && full) rows.push(["Good form", `${Math.round(coach.score())}%`, ""]);
   if (coach && full) {
     const hold = coach.holdSince == null ? 0 : t - coach.holdSince;
@@ -1834,12 +1924,14 @@ const DATA_FIELDS = {
     "x, y (1/10000 of the width and height), visibility (%), then the same 33 points in 3D: x, y, z (mm from the middle of the hips, y down)]",
   motion: "[t (ms), acceleration including gravity x, y, z (cm/s2), rotation rate alpha, beta, gamma (0.1 deg/s), screen angle (deg)]",
   gps: "[t (ms), speed (cm/s, null if unknown), course (0.1 deg, null if unknown), accuracy (m)]: no positions are saved",
+  forecast: "the forecast when you started: knots, gusts, deg (where the wind blows from)",
 };
 function dataStart(video) {
   Object.assign(sailData, { sid: sessionId, frames: [], motion: [], gps: [], pieces: 0, header: {
     format: "ilca-coach-data", version: 1, date: new Date(sessionId).toISOString(),
     settings: { filming, camera, wind: windChoice, talk: pref.talk, strict: pref.strict, detect: pref.detect, checks: { ...pref.checks } },
     video: { width: video.videoWidth, height: video.videoHeight }, model: debug.model || "", device: navigator.userAgent,
+    forecast: forecast ? { knots: forecast.knots, gusts: forecast.gusts, deg: forecast.deg } : null,
   } });
 }
 const q = (v, k) => Math.round((v || 0) * k);
@@ -1983,9 +2075,9 @@ $("stopBtn").addEventListener("contextmenu", (e) => e.preventDefault());
 // average speeds (needs at least 20 seconds of sailing each way) and top speed
 function speedSummary() {
   const avg = ([d, tt]) => (tt >= 20 ? +(d / tt).toFixed(2) : null);
-  const up = avg(gps.sum.up), down = avg(gps.sum.down);
-  if (up == null && down == null) return null;
-  return { up, down, top: +gps.top.toFixed(1) };
+  const up = avg(gps.sum.up), reach = avg(gps.sum.reach), down = avg(gps.sum.down);
+  if (up == null && reach == null && down == null) return null;
+  return { up, reach, down, top: +gps.top.toFixed(1) };
 }
 function buildSession() {
   const lines = [
@@ -2016,8 +2108,9 @@ function buildSession() {
   }
   const gybes = tacks ? tacks.tacks.filter((k) => k.gybe) : [];
   if (gybes.length) lines.push(`Gybes: ${gybes.length}, average ${mean(gybes.map((k) => k.cross)).toFixed(1)} s`);
-  if (sp) lines.push("Speed: " + [sp.up != null ? `${sp.up.toFixed(1)} kn average upwind` : "", sp.down != null ? `${sp.down.toFixed(1)} kn downwind` : "",
-    `top ${sp.top.toFixed(1)} kn`].filter(Boolean).join(", "));
+  if (sp) lines.push("Speed: " + [sp.up != null ? `${sp.up.toFixed(1)} kn average upwind` : "", sp.reach != null ? `${sp.reach.toFixed(1)} kn reaching` : "",
+    sp.down != null ? `${sp.down.toFixed(1)} kn downwind` : "", `top ${sp.top.toFixed(1)} kn`].filter(Boolean).join(", "));
+  if (windDir.src === "tacks") lines.push(`Wind direction (from your tacks): ${COMPASS[Math.round(windDir.from / 22.5) % 16]}`);
   if (coach.hikeTime >= 30) {
     lines.push(`Hiking time: ${(coach.hikeTime / 60).toFixed(1)} minutes`);
     const first = coach.firstMinuteAngle(), last = coach.recentAngle();
@@ -2341,7 +2434,7 @@ $("againBtn").addEventListener("click", () => { $("replay").pause(); $("copyStat
 
 // for testing
 Object.assign(debug, { houghMast, measure, TackTracker, tackMessage, tackLine, Coach, boat, rec, db, drawStats, statsRows,
-  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing, voice, dataFile, sailData, gps, speedNow, boatRoll });
+  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing, voice, dataFile, sailData, gps, speedNow, boatRoll, windDir, courseIn });
 Object.defineProperty(debug, "searching", { get: () => searching, set: (v) => { searching = v; } });
 Object.defineProperty(debug, "view", { get: () => crop });
 Object.defineProperty(debug, "startTime", { get: () => startTime });

@@ -4,15 +4,16 @@ Tests the coach's AI without going on the water. A simulated sailor in an ILCA (
 the phone on the mast) hikes, tacks, gybes and rounds marks, and the boat heels and turns so the phone's
 motion sensors feel it too. The real app runs on it, with the camera AI swapped for the simulator, and
 what the app says is scored against the truth: tacks and gybes found, missed or made up, crossing time,
-roll and flatten, hiking angle, boat heel, and boat speed (the simulated GPS: speed lost in each tack and how
-long it takes to get back to speed).
+roll and flatten, hiking angle, boat heel, boat speed (the simulated GPS: speed lost in each tack and how
+long it takes to get back to speed), and whether the app knows it's upwind, reaching or downwind.
 
     npm install playwright
-    node sim/run.js upwind          # also: light, downwind, race
+    node sim/run.js upwind          # also: light, downwind, race, trapezoid (upwind, a reach, a run)
     SIM_NOISE=2 node sim/run.js race 777     # twice the AI jitter and missed frames, another random seed
     SIM_PITCH=25 node sim/run.js upwind      # the phone tilted 25° down to look at the sailor
     SIM_CAMERA=user node sim/run.js upwind   # the selfie camera faces the sailor
     SIM_GPS=nospeed node sim/run.js race     # a GPS that gives only positions (also: SIM_GPS=off)
+    SIM_WIND=60 node sim/run.js race         # the forecast's wind direction 60° wrong (also: SIM_WIND=off, no forecast)
 
 - `sailor.js`: the sailor, the boat, the scenarios, and the AI jitter and missed frames
 - `fake_bundle.mjs`: stands in for the camera AI and returns the simulated sailor

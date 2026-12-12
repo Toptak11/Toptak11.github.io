@@ -102,7 +102,11 @@ if (!fs.existsSync(y4m)) {
       while (mi < P.motion.length && P.motion[mi][0] <= t) fire(P.motion[mi++]);
     }, 8);
   });
-  await ctx.route(/cdn\.jsdelivr\.net|storage\.googleapis\.com|open-meteo/, (r) => r.abort());
+  await ctx.route(/cdn\.jsdelivr\.net|storage\.googleapis\.com/, (r) => r.abort());
+  // the forecast the phone had (its wind direction is where the app starts from)
+  const F = data.forecast;
+  await ctx.route(/open-meteo/, (r) => (!F ? r.abort() : r.fulfill({ status: 200, headers: { "content-type": "application/json", "access-control-allow-origin": "*" },
+    body: JSON.stringify({ current: { wind_speed_10m: F.knots, wind_gusts_10m: F.gusts, wind_direction_10m: F.deg } }) })));
   await ctx.route(/cdn\.jsdelivr\.net\/npm\/@mediapipe\/tasks-vision@[\d.]+\/vision_bundle\.mjs/, (r) =>
     r.fulfill({ status: 200, body: fs.readFileSync(path.join(__dirname, "fake_bundle.mjs")), headers: { "content-type": "text/javascript", "access-control-allow-origin": "*" } }));
   await ctx.route(/\/__replay\.json$/, (r) => r.fulfill({ status: 200, body: JSON.stringify(play), headers: { "content-type": "application/json" } }));

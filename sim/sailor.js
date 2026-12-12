@@ -39,9 +39,12 @@
 
   // ---- scenario builder ----
   let T = 0, side = 1, heading = 0, seat = 1;
+  // where the wind blows from (degrees), to match the courses below: the tacks sail 0 and 270, so the wind is
+  // from 315; downwind the gybes sail about 0 to 70, so it's from about 210. (run.js gives it to the app as the forecast.)
+  const SIM_WIND_FROM = { upwind: 315, light: 315, race: 315, downwind: 210, trapezoid: 315 };
   const truth = { tacks: [], gybes: [], steady: [], traps: [], drops: [] };
   // boat speed (knots): the steady speed for each stretch, times what the tacks cost (drop, then speeding up again)
-  const baseSpeed = (note = "") => (/running/.test(note) ? 6.5 : SCEN === "light" ? 3.0 : /rounding/.test(note) ? 5.5 : /not hiking/.test(note) ? 4.4 : 5.0);
+  const baseSpeed = (note = "") => (/running/.test(note) ? 6.5 : /reaching/.test(note) ? 6.2 : SCEN === "light" ? 3.0 : /rounding/.test(note) ? 5.5 : /not hiking/.test(note) ? 4.4 : 5.0);
   function hold(dur, { h, L, wob = 4, Lwob = 2.5, turn = 0, note } = {}) {
     const t0 = T;
     for (let t = T; t <= T + dur + 1e-9; t += 1.5) {
@@ -100,8 +103,8 @@
     hold(18, { h: 44, L: 3, note: "hiking" });
     tack({ boost: 16, roll: 15, cross: 2.2, flatten: 1.2, miss: 0.8 });       // AI loses you while you duck under the boom
     hold(8, { h: 40, L: 4, note: "hiking" });
-    hold(10, { h: 40, L: 4, turn: -60, note: "bearing away" });               // slow turn: not a tack
-    hold(8, { h: 40, L: 4, note: "hiking" });
+    hold(10, { h: 40, L: 4, turn: 60, note: "bearing away" });                // slow turn: not a tack
+    hold(8, { h: 40, L: 4, turn: -60, note: "heading up" });                  // ...and back up to close-hauled
     tack({ boost: 14, roll: 13, cross: 2.4, flatten: 1.1 });
     hold(18, { h: 41, L: 4, note: "hiking" });
     tack({ boost: 15, roll: 12, cross: 1.8, flatten: 0.9 });
@@ -141,6 +144,22 @@
     hold(14, { h: 42, L: 4, note: "hiking" });
     tack({ boost: 15, roll: 13, cross: 2.3, flatten: 1.0 });
     hold(14, { h: 42, L: 4, note: "hiking" });
+  } else if (SCEN === "trapezoid") {
+    // upwind with 2 tacks, bear away onto a reach (hiking), bear away again at the wing mark, run with a gybe
+    key("h", 0, 3); key("phi", 0, 0); key("s", 0, 1); key("head", 0, 0); key("crouch", 0, 0); key("miss", 0, 0.03);
+    T = 5; key("h", 5, 5); key("phi", 5, 0);
+    hold(18, { h: 42, L: 4, note: "hiking" });
+    tack({ boost: 15, roll: 13, cross: 2.2, flatten: 1.0 });
+    hold(16, { h: 41, L: 4, note: "hiking" });
+    tack({ boost: 15, roll: 14, cross: 2.0, flatten: 1.1 });
+    hold(10, { h: 42, L: 4, note: "hiking" });
+    hold(6, { h: 30, L: 4, wob: 2, turn: 60 * side, note: "rounding the top mark" });   // onto a reach, about 105° off the wind
+    hold(24, { h: 38, L: 5, note: "reaching" });
+    hold(6, { h: 10, L: 0, wob: 2, turn: 50 * side, note: "rounding the wing mark" });
+    seat = 0.7;
+    hold(16, { h: 2, L: 0, wob: 3, Lwob: 5, note: "running" });
+    tack({ gybe: true, cross: 2.0, flatten: 1, h1: 2, L1: 0, turn: 75 });
+    hold(16, { h: 2, L: 0, wob: 3, Lwob: 5, note: "running" });
   } else if (SCEN === "downwind") {
     // downwind in a breeze: sitting in, the boat rolling, three gybes
     seat = 0.7;
@@ -258,7 +277,7 @@
 
   // truth for scoring: true hiking angle, and the boat's heel away from the sailor
   window.__sim = {
-    truth, stats, scenario: SCEN,
+    truth, stats, scenario: SCEN, windFrom: SIM_WIND_FROM[SCEN],
     hike: (t) => at("h", t),
     heel: (t) => { const s = at("s", t); return -phiAt(t) * (s >= 0 ? 1 : -1); },
     side: (t) => Math.sign(at("s", t)),
