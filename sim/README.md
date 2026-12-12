@@ -14,6 +14,7 @@ long it takes to get back to speed), and whether the app knows it's upwind, reac
     SIM_CAMERA=user node sim/run.js upwind   # the selfie camera faces the sailor
     SIM_GPS=nospeed node sim/run.js race     # a GPS that gives only positions (also: SIM_GPS=off)
     SIM_WIND=60 node sim/run.js race         # the forecast's wind direction 60° wrong (also: SIM_WIND=off, no forecast)
+    SIM_WEAK=port node sim/run.js upwind     # the sailor hikes 10° less on port tack (the results should say so)
 
 - `sailor.js`: the sailor, the boat, the scenarios, and the AI jitter and missed frames
 - `fake_bundle.mjs`: stands in for the camera AI and returns the simulated sailor

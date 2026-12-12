@@ -10,6 +10,7 @@
   const PITCH = (window.__SIM_PITCH || 0) * Math.PI / 180;   // phone tilted down to look at the sailor (degrees)
   const FRONT = window.__SIM_CAMERA === "user";              // the screen side (selfie camera) faces the sailor
   const GPSMODE = window.__SIM_GPS || "on";                  // on; off; nospeed (the GPS gives only positions)
+  const WEAK = window.__SIM_WEAK || "";                      // "port" or "starboard": hikes 10° less on that tack
   let seed = window.__SIM_SEED || 12345;
   const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
   const gauss = () => { let u = 0; while (!u) u = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rnd()); };
@@ -43,13 +44,16 @@
   // from 315; downwind the gybes sail about 0 to 70, so it's from about 210. (run.js gives it to the app as the forecast.)
   const SIM_WIND_FROM = { upwind: 315, light: 315, race: 315, downwind: 210, trapezoid: 315 };
   const truth = { tacks: [], gybes: [], steady: [], traps: [], drops: [] };
+  // which tack the boat is on at a heading: the wind from the right (clockwise from the bow) = starboard
+  const tackOf = (hd) => ((((SIM_WIND_FROM[SCEN] - hd) % 360) + 540) % 360 - 180 > 0 ? "starboard" : "port");
   // boat speed (knots): the steady speed for each stretch, times what the tacks cost (drop, then speeding up again)
   const baseSpeed = (note = "") => (/running/.test(note) ? 6.5 : /reaching/.test(note) ? 6.2 : SCEN === "light" ? 3.0 : /rounding/.test(note) ? 5.5 : /not hiking/.test(note) ? 4.4 : 5.0);
   function hold(dur, { h, L, wob = 4, Lwob = 2.5, turn = 0, note } = {}) {
     const t0 = T;
+    const weak = WEAK && h > 15 && tackOf(heading) === WEAK ? 10 : 0;          // SIM_WEAK: hikes less on one tack
     for (let t = T; t <= T + dur + 1e-9; t += 1.5) {
       const f = (t - t0) / dur;
-      key("h", t, h + wob * Math.sin(t * 0.9)); key("phi", t, -side * (L + Lwob * Math.sin(t * 0.5)));
+      key("h", t, h - weak + wob * Math.sin(t * 0.9)); key("phi", t, -side * (L + Lwob * Math.sin(t * 0.5)));
       key("s", t, side * seat); key("crouch", t, 0); key("head", t, heading + turn * ss(f)); key("miss", t, 0.03);
       key("v", t, baseSpeed(note) + 0.15 * Math.sin(t * 0.37));
     }
@@ -281,6 +285,7 @@
     hike: (t) => at("h", t),
     heel: (t) => { const s = at("s", t); return -phiAt(t) * (s >= 0 ? 1 : -1); },
     side: (t) => Math.sign(at("s", t)),
+    tack: (t) => tackOf(at("head", t)),
     s: (t) => at("s", t),
     speed,
     // deck to deck: from 12% to 88% of the way across (the same as the app measures)

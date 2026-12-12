@@ -666,6 +666,16 @@ function offWind(a, b) {
   const c = courseIn(a, b);
   return c == null || windDir.from == null ? null : Math.abs(angDiff(c, windDir.from));
 }
+// Which tack you're on, upwind: the wind from your right = starboard tack. From the GPS course and the wind
+// learnt from your tacks (the forecast's can be too far out), so it doesn't matter which way the phone faces.
+// "" = not sure (tacking, turning, reaching or running, or no tack yet).
+function tackSideNow(t) {
+  if (!tacks || tacks.leg !== "up" || tacks.pending || tacks.turning || t - tacks.lastTackT < 8 || windDir.src !== "tacks") return "";
+  const c = courseIn(t - 5, t);
+  if (c == null) return "";
+  const rel = angDiff(windDir.from, c);                                     // + = the wind comes from your right
+  return Math.abs(rel) < 15 || Math.abs(rel) > 100 ? "" : rel > 0 ? "S" : "P";
+}
 function legFor(off, now) {
   if (off == null) return null;
   if (off < UPWIND_MAX + (now === "up" ? LEG_HYST : 0)) return "up";
@@ -1644,7 +1654,7 @@ function detectStep(video, now) {
     if (m && m.inBoat && t - lastSample >= 0.2) {
       samples.push([t.toFixed(1), coach.wind, coach.knots == null ? "" : Math.round(coach.knots), Math.round(m.hike),
         m.knee == null ? "" : Math.round(m.knee), heelNow ? Math.round(heelNow.leeward) : "", p.size ? 0 : 1,
-        PRIORITY.find((k) => p.has(k)) || "", speedNow(t) == null ? "" : +speedNow(t).toFixed(1)]);
+        PRIORITY.find((k) => p.has(k)) || "", speedNow(t) == null ? "" : +speedNow(t).toFixed(1), tackSideNow(t)]);
       lastSample = t;
     }
     lastLm = lm; lastP = p; lastM = m && m.inBoat ? m : null;
@@ -2081,6 +2091,8 @@ $("stopBtn").addEventListener("contextmenu", (e) => e.preventDefault());
 
 // Everything about the session so far: used when you press Stop, and for the save every 15 seconds
 // average speeds (needs at least 20 seconds of sailing each way) and top speed
+const SIDE_MIN_SAMPLES = 100;   // about 20 s upwind on each tack before comparing them
+const SIDE_GAP = 6;             // hiking this many degrees less on one tack: worth working on
 function speedSummary() {
   const avg = ([d, tt]) => (tt >= 20 ? +(d / tt).toFixed(2) : null);
   const up = avg(gps.sum.up), reach = avg(gps.sum.reach), down = avg(gps.sum.down);
@@ -2127,6 +2139,22 @@ function buildSession() {
       lines.push(`Hiking angle: ${Math.round(first)}° in the first minute, ${Math.round(last)}° at the end` +
         (last < first - TIRED_DROP_DEGREES ? " (getting tired)" : " (well held)"));
   }
+  // upwind on each tack: are you weaker on one side? (not in light wind: you sit in, there's no hiking to compare)
+  const bySide = ["S", "P"].map((k) => samples.filter((r) => r[9] === k));
+  let weakSide = null;
+  if (coach.wind !== "light" && bySide.every((rs) => rs.length >= SIDE_MIN_SAMPLES)) {
+    const [st, po] = bySide.map((rs) => {
+      const kn = rs.map((r) => r[8]).filter((v) => v !== "").map(Number);
+      return { hike: mean(rs.map((r) => +r[3])), kn: kn.length ? mean(kn) : null };
+    });
+    const txt = (x) => `hiking ${Math.round(x.hike)}°` + (x.kn != null ? `, ${x.kn.toFixed(1)} kn` : "");
+    lines.push(`Upwind on starboard tack: ${txt(st)}. On port tack: ${txt(po)}`);
+    const gap = Math.round(Math.abs(st.hike - po.hike));
+    if (gap >= SIDE_GAP) {
+      weakSide = { side: st.hike < po.hike ? "starboard" : "port", gap };
+      lines.push(`  You hike ${gap}° less on ${weakSide.side} tack: work on that side`);
+    }
+  }
   const heels = samples.map((r) => r[5]).filter((v) => v !== "").map(Number);
   if (heels.length) lines.push(`Boat heel: average ${Math.round(mean(heels))}°, flat (under ${HEEL_HIKE_MORE}°) ${Math.round((100 * heels.filter((v) => v <= HEEL_HIKE_MORE && v >= -HEEL_COME_IN).length) / heels.length)}% of the time`);
   lines.push(...PRIORITY.filter((k) => coach.counts[k]).map((k) => `"${TIPS[k]}" x${coach.counts[k]}`));
@@ -2140,8 +2168,8 @@ function buildSession() {
     hasVideo: false, chunks: 0, mime: recording ? rec.mime : "", hikeDelta: strictness().hike,
     dataHeader: sailData.sid === sessionId ? sailData.header : null,
     // the key numbers for the results screen
-    summary: { minutes: +(coach.timeInBoat / 60).toFixed(1), hold: Math.round(coach.longestHold), tacks: tt.length,
-      avgTack: avgTack == null ? null : +avgTack.toFixed(1), wind: coach.wind, pauses: { ...pauses }, speed: sp },
+    summary: { minutes: +(coach.timeInBoat / 60).toFixed(1), hold: Math.round(coach.longestHold), tacks: nTacks,
+      avgTack: avgTack == null ? null : +avgTack.toFixed(1), wind: coach.wind, pauses: { ...pauses }, speed: sp, weakSide },
   };
 }
 
@@ -2249,7 +2277,13 @@ function showSummary(s) {
   const fl = $("fixList"); fl.replaceChildren();
   const inBoat = Math.max(1, s.timeInBoat || 0);
   const top = Object.entries(s.problemTime || {}).filter(([, sec]) => sec >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3);
-  if (!top.length) { const li = document.createElement("li"); li.textContent = s.timeInBoat >= 5 ? "Nothing big to fix. Great session!" : "Sail a bit longer to get advice."; fl.appendChild(li); }
+  const weak = s.summary && s.summary.weakSide;
+  if (weak) {                                                     // weaker on one tack: first
+    const li = document.createElement("li"), n = document.createElement("span"), txt = document.createElement("span");
+    n.className = "pct"; n.textContent = `${weak.gap}°`; txt.textContent = `less hiking on ${weak.side} tack. Work on that side.`;
+    li.append(n, txt); fl.appendChild(li);
+  }
+  if (!top.length && !weak) { const li = document.createElement("li"); li.textContent = s.timeInBoat >= 5 ? "Nothing big to fix. Great session!" : "Sail a bit longer to get advice."; fl.appendChild(li); }
   for (const [k, sec] of top) {
     const li = document.createElement("li");
     const pct = document.createElement("span"); pct.className = "pct"; pct.textContent = `${Math.round((100 * sec) / inBoat)}%`;
@@ -2443,7 +2477,7 @@ $("againBtn").addEventListener("click", () => { $("replay").pause(); $("copyStat
 
 // for testing
 Object.assign(debug, { houghMast, measure, TackTracker, tackMessage, tackLine, Coach, boat, rec, db, drawStats, statsRows,
-  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing, voice, dataFile, sailData, gps, speedNow, boatRoll, windDir, courseIn });
+  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing, voice, dataFile, sailData, gps, speedNow, boatRoll, windDir, courseIn, showSummary });
 Object.defineProperty(debug, "searching", { get: () => searching, set: (v) => { searching = v; } });
 Object.defineProperty(debug, "view", { get: () => crop });
 Object.defineProperty(debug, "startTime", { get: () => startTime });
