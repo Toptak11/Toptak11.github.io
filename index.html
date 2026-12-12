@@ -629,6 +629,12 @@ function tackSpeedSaid(k) {
 // =====================================================================
 const SKELETON = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[0,7],[0,8]];
 const vis = (p) => (p && p.visibility != null ? p.visibility : 1);
+const LEGS_MIN = 0.45;      // thighs shorter than this part of your back are the AI guessing hidden legs
+const OUT_MEMORY = 3000;    // ms to keep using the last good "out" direction
+let lastOut = null;
+// The AI also "finds" body points outside the picture, sure of itself. Those are guesses: count them as unseen.
+const EDGE = 0.02;
+const inPicture = (lm) => lm && lm.map((p) => (p.x < -EDGE || p.x > 1 + EDGE || p.y < -EDGE || p.y > 1 + EDGE ? { ...p, visibility: 0 } : p));
 
 function measure(lm2d, w3d) {
   if (!lm2d || !w3d) return null;
@@ -649,14 +655,19 @@ function measure(lm2d, w3d) {
   // Hiking angle: how far your back leans out, away from your knees. It's a signed angle (in the plane of
   // "up" and "out"), so it goes smoothly through 0 when you sit upright. (It used to be an angle plus a
   // separate in/out sign, which flipped back and forth when you sat upright.)
-  let hike = lean;                                                       // can't see your knees: assume leaning out
-  if (kneeVis > 0.3 && len(thigh) > 0.15) {
+  // When the boat hides your legs, the AI still guesses them, squashed short. A real thigh is nearly as long
+  // as your back, so short legs are a guess: then use the "out" direction from the last good look (a few
+  // seconds), so leaning forward isn't read as hiking out.
+  const legsSeen = kneeVis > 0.3 && len(thigh) > LEGS_MIN * len(torso);
+  let hike = lean, outDir = null;                                        // can't see your knees: assume leaning out
+  if (legsSeen) {
     const hf = flat(thigh);
-    if (len(hf) > 0.05) { const outDir = scale(hf, -1 / len(hf)); hike = deg(Math.atan2(dot(torso, outDir), dot(torso, up))); }
+    if (len(hf) > 0.05) { outDir = scale(hf, -1 / len(hf)); lastOut = { dir: outDir, at: performance.now() }; }
     m.inBoat = angleBetween(thigh, down) > 40;                           // thighs pointing down = standing
     const side = vis(lm2d[25]) + vis(lm2d[27]) >= vis(lm2d[26]) + vis(lm2d[28]) ? [23, 25, 27] : [24, 26, 28];
     if (vis(lm2d[side[2]]) > 0.4) m.knee = angleBetween(sub(W(side[0]), W(side[1])), sub(W(side[2]), W(side[1])));
-  }
+  } else if (lastOut && performance.now() - lastOut.at < OUT_MEMORY) outDir = lastOut.dir;
+  if (outDir) hike = deg(Math.atan2(dot(torso, outDir), dot(torso, up)));
   if (vis(lm2d[0]) > 0.5 && vis(lm2d[7]) + vis(lm2d[8]) > 1) {
     const look = sub(W(0), mid(W(7), W(8)));
     m.headDown = 90 - angleBetween(look, down);                          // nose pointing below level
@@ -666,7 +677,7 @@ function measure(lm2d, w3d) {
   // which side of the boat you're on, as a direction seen from above: the opposite of where your
   // knees point (works sitting or hiking), or the way your back leans out. It flips when you tack.
   const hfSide = flat(thigh);
-  if (kneeVis > 0.3 && len(hfSide) > 0.1) m.sideAz = deg(Math.atan2(-hfSide.z, -hfSide.x));
+  if (legsSeen && len(hfSide) > 0.1) m.sideAz = deg(Math.atan2(-hfSide.z, -hfSide.x));
   else if (out && len(tf) > 0.08) m.sideAz = deg(Math.atan2(tf.z, tf.x));
   // which way the camera sees the sailor: shoulders in line with the camera = from in front/behind the boat
   const shoulders = sub(W(11), W(12));
@@ -773,7 +784,10 @@ class Coach {
   // "Hike harder!" also says your angle and the aim, so you learn what the right angle feels like
   tipText(tip, m) {
     const aim = minHikeFor(this.wind);
-    if (tip === "hike" && m && m.hike != null && aim != null) return `Hike harder! ${Math.max(0, Math.round(m.hike))} degrees, aim for ${aim}.`;
+    if (tip === "hike" && m && m.hike != null && aim != null) {
+      const now = Math.round(m.hike);
+      return now >= 3 ? `Hike harder! ${now} degrees, aim for ${aim}.` : `Hike harder! Lean out, aim for ${aim} degrees.`;
+    }
     return TIPS[tip];
   }
   // speak, show on screen, and keep it for the review screen (with the time, to jump to it in the video)
@@ -885,6 +899,7 @@ const FLAT_HEEL = 8;                  // boat sensor: "flat again" = heel under 
 const FLAT_FAST = 1.5;                // ...within this many seconds of arriving on the new side
 const OVER_FLAT = 8;                  // heeling this far towards you after the tack = over-flattened
 const SIDE_CONFIRM = 0.3;             // seconds on the new side before we believe it
+const SIDE_SETTLE = 1.5;              // ...and this long on the old side first
 const CROSS_EDGE = 0.12;              // phone on the boat: "left / got to the deck" = hips within this share of the way
 const GYBE_HIKE = 15;                 // hiking harder than this just before = upwind, so it was a tack
 const TURN_START_RATE = 12, TURN_END_RATE = 6;   // gyroscope: degrees per second
@@ -892,16 +907,19 @@ const TURN_MIN = 55, TURN_MAX = 170;             // a tack or gybe turns the boa
 
 // One clue: tells us when you have been on the other side for long enough
 class SideSwitch {
-  constructor() { this.side = null; this.lastOnSide = null; this.cand = null; }
+  constructor() { this.side = null; this.since = null; this.lastOnSide = null; this.cand = null; }
   update(s, t) {                                  // s: +1 / -1, or null when this clue can't tell
     if (s == null) return null;
-    if (this.side == null) { this.side = s; this.lastOnSide = t; return null; }
+    if (this.side == null) { this.side = s; this.since = this.lastOnSide = t; return null; }
     if (s === this.side) { this.lastOnSide = t; this.cand = null; return null; }
     if (this.cand == null) this.cand = t;
     if (t - this.cand < SIDE_CONFIRM) return null;
+    // only leaving a side you were really on counts (on real video, one wrong frame when the AI first
+    // finds you could look like "the other side", and finding you properly then looked like a tack)
+    const settled = this.lastOnSide - this.since >= SIDE_SETTLE;
     const ev = { leave: this.lastOnSide, arrive: this.cand, from: this.side, to: s };
-    this.side = s; this.lastOnSide = t; this.cand = null;
-    return ev.arrive - ev.leave <= 15 ? ev : null;
+    this.side = s; this.since = this.cand; this.lastOnSide = t; this.cand = null;
+    return settled && ev.arrive - ev.leave <= 15 ? ev : null;
   }
 }
 
@@ -1477,8 +1495,9 @@ function detectStep(video, now) {
   const input = aiInput(video, used);
   debug.aiView = used;
   try { res = landmarker.detectForVideo(input, now); } catch (e) { debug.errors.push(String(e)); }
-  const lm = toFull(res?.landmarks?.[0] || null, used, video), w3 = res?.worldLandmarks?.[0] || null;
-  dataFrame(t, lm, w3);
+  const found = toFull(res?.landmarks?.[0] || null, used, video), w3 = res?.worldLandmarks?.[0] || null;
+  dataFrame(t, found, w3);                                               // saved just as the AI gave it
+  const lm = inPicture(found);
   updateTracking(lm, video, now);
   debug.crop = crop && { zoom: +(video.videoWidth / crop.w).toFixed(2), x0: Math.round(crop.x0), y0: Math.round(crop.y0), searching };
   {
@@ -2330,6 +2349,8 @@ Object.defineProperty(debug, "awakeSince", { get: () => awakeSince, set: (v) => 
 Object.defineProperty(debug, "tacks", { get: () => tacks });
 Object.defineProperty(debug, "coach", { get: () => coach });
 Object.defineProperty(debug, "boatZero", { get: () => boatZero });
+Object.defineProperty(debug, "heelNow", { get: () => heelNow });
+Object.defineProperty(debug, "lastLm", { get: () => lastLm });
 </script>
 </body>
 </html>
