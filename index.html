@@ -228,7 +228,6 @@ body.asleep #tip { background: none; z-index: 2; }
             <label class="check"><input type="checkbox" data-check="tacks" checked> Tacks</label>
             <label class="check"><input type="checkbox" data-check="legs" checked> Straight legs</label>
             <label class="check"><input type="checkbox" data-check="head" checked> Head up</label>
-            <label class="check"><input type="checkbox" data-check="rule42" checked> Rule 42</label>
             <label class="check"><input type="checkbox" data-check="tired" checked> Getting tired</label>
             <label class="check"><input type="checkbox" data-check="praise" checked> Praise</label>
           </div>
@@ -309,6 +308,7 @@ body.asleep #tip { background: none; z-index: 2; }
   <div class="end">
     <button class="go" id="againBtn">Done</button>
     <button class="link" id="copyBtn">Copy results</button>
+    <button class="link" id="dataBtn" hidden>Save data</button>
     <p id="copyStatus" role="status" class="small"></p>
   </div>
 </main>
@@ -344,10 +344,9 @@ const FULL_HIKE = 50;          // already hiking this hard and still heeling: ea
 const LIGHT_HEEL_MIN = 2, LIGHT_HEEL_MAX = 15;
 
 const HIKE_MARGIN = 3;         // can't see the heel: "hike harder" only when this far below the target (the AI jitters a little)
-const TACK_QUIET_SECONDS = 2;  // during a tack and this long after it, no hiking/heel/rocking tips (the tack is judged instead)
+const TACK_QUIET_SECONDS = 2;  // during a tack and this long after it, no hiking or heel tips (the tack is judged instead)
 const MIN_KNEE_ANGLE = 125;    // experienced Laser sailors hike at about 136
 const HEAD_DOWN_ANGLE = 40, HEAD_DOWN_SECONDS = 4, BAD_FORM_SECONDS = 1.5;
-const ROCK_SWING_DEGREES = 8, ROCK_SWINGS = 5, ROCK_WINDOW_SECONDS = 3;
 const STILL_WINDOW_SECONDS = 2, STILL_RANGE_DEGREES = 12;   // light wind: move as little as possible
 const PRAISE_AFTER_SECONDS = 6;
 // Settings > Voice tips: seconds before the same tip again, seconds between praise, and how long a
@@ -366,13 +365,9 @@ const STRICT = {
   strict: { hike: 5,   heel: -2, knee: 5,   wait: 0.7 },
 };
 // Settings > Coach me on: which switch each tip belongs to
-const CHECKS = ["hiking", "tacks", "legs", "head", "rule42", "tired", "praise"];
-const CHECK_OF = { rocking: "rule42", pumping: "rule42", heel_hike: "hiking", ease: "hiking", hike: "hiking", come_in: "hiking",
+const CHECKS = ["hiking", "tacks", "legs", "head", "tired", "praise"];
+const CHECK_OF = { heel_hike: "hiking", ease: "hiking", hike: "hiking", come_in: "hiking",
   light_over: "hiking", too_much: "hiking", light_heel: "hiking", still: "hiking", legs: "legs", head: "head" };
-// Rule 42 pumping: the sheet hand pulling in and out this much (metres), this many times, within 3 seconds
-// (made stricter after the first real test on the water, 4 Dec 2026: normal sheet trimming filmed from
-//  far away was being called pumping)
-const PUMP_SWING_M = 0.2, PUMP_SWINGS = 6, PUMP_WINDOW_SECONDS = 3;
 // Tiredness: compare your hiking now (last 30 s) with your first minute; remind about hiking time
 const TIRED_REF_SECONDS = 60, TIRED_WINDOW_SECONDS = 30, TIRED_DROP_DEGREES = 10, TIRED_GAP = 90;
 const LOAD_REMINDER_MINUTES = 10;
@@ -380,8 +375,6 @@ const DETECT_EVERY_MS = 66;    // about 15 checks a second
 const SMOOTH = 0.35;           // smoothing of the angles (lower = smoother)
 
 const TIPS = {
-  rocking:   "Careful, that looks like rocking. Rule 42.",
-  pumping:   "That looks like pumping. Rule 42.",
   heel_hike: "Boat's heeling. Hike harder!",
   ease:      "You're fully hiked. Ease the sheet.",
   hike:      "Hike harder!",
@@ -396,10 +389,9 @@ const TIPS = {
   praise_light:  "Nice and still. Keep the boat flat.",
   praise_flat:   "Nice, the boat's flat. Keep it up.",
 };
-const PRIORITY = ["rocking", "pumping", "heel_hike", "ease", "hike", "come_in", "light_over", "too_much", "light_heel", "still", "legs", "head"];
+const PRIORITY = ["heel_hike", "ease", "hike", "come_in", "light_over", "too_much", "light_heel", "still", "legs", "head"];
 // short names for the review screen
 const FIX_NAMES = {
-  rocking: "Rocking the boat (Rule 42)", pumping: "Pumping the sail (Rule 42)",
   heel_hike: "Boat heeling: hike harder", ease: "Fully hiked and still heeling: ease the sheet",
   hike: "Not hiking hard enough for the wind", come_in: "Boat tipping towards you: come in",
   light_over: "Light wind: too much heel", too_much: "Light wind: sitting too far out",
@@ -511,6 +503,7 @@ function onMotion(e) {
   const a = e.accelerationIncludingGravity;
   if (!a || a.x == null) return;
   trackBoatMotion(a, e.rotationRate);
+  dataMotion(a, e.rotationRate);
   motion.g = motion.g ? { x: motion.g.x * 0.85 + a.x * 0.15, y: motion.g.y * 0.85 + a.y * 0.15 } : { x: a.x, y: a.y };
   const n = Math.hypot(motion.g.x, motion.g.y);
   if (n < 5) { motion.ok = false; motion.down = { x: 0, y: 1 }; return; }   // phone pointing up or down
@@ -566,7 +559,7 @@ function measure(lm2d, w3d) {
   const tf = flat(torso);
   // Hiking angle: how far your back leans out, away from your knees. It's a signed angle (in the plane of
   // "up" and "out"), so it goes smoothly through 0 when you sit upright. (It used to be an angle plus a
-  // separate in/out sign, which flipped back and forth when you sat upright and looked like rocking.)
+  // separate in/out sign, which flipped back and forth when you sat upright.)
   let hike = lean;                                                       // can't see your knees: assume leaning out
   if (kneeVis > 0.3 && len(thigh) > 0.15) {
     const hf = flat(thigh);
@@ -581,10 +574,6 @@ function measure(lm2d, w3d) {
   }
   m.hike = hike;
   const out = hike >= 0;
-  // how far each hand is from its shoulder (for spotting pumping on the mainsheet)
-  // (only hands the AI can see clearly: blurry, far-away hands jump around and look like pumping)
-  if (vis(lm2d[15]) > 0.75) m.reachL = len(sub(W(15), W(11)));
-  if (vis(lm2d[16]) > 0.75) m.reachR = len(sub(W(16), W(12)));
   // which side of the boat you're on, as a direction seen from above: the opposite of where your
   // knees point (works sitting or hiking), or the way your back leans out. It flips when you tack.
   const hfSide = flat(thigh);
@@ -661,16 +650,6 @@ function measureHeel(video, lm2d, m) {
 // =====================================================================
 //  The coach
 // =====================================================================
-function countSwings(values, swing) {
-  if (!values.length) return 0;
-  let swings = 0, dir = 0, extreme = values[0];
-  for (const v of values.slice(1)) {
-    if (dir === 0) { if (Math.abs(v - extreme) >= swing) { dir = v > extreme ? 1 : -1; extreme = v; swings++; } }
-    else if (dir === 1) { if (v > extreme) extreme = v; else if (extreme - v >= swing) { dir = -1; extreme = v; swings++; } }
-    else { if (v < extreme) extreme = v; else if (v - extreme >= swing) { dir = 1; extreme = v; swings++; } }
-  }
-  return swings;
-}
 const modeForWind = (kn) => (kn < LIGHT_WIND_BELOW ? "light" : kn >= STRONG_WIND_FROM ? "strong" : "medium");
 
 class Coach {
@@ -681,7 +660,7 @@ class Coach {
     this.counts = Object.fromEntries(PRIORITY.map((t) => [t, 0]));
     this.problemTime = {};             // seconds spent with each problem (for "work on these first")
     this.holdSince = null; this.longestHold = 0;
-    this.arms = []; this.lastTackT = -1e9; this.downwind = false;
+    this.lastTackT = -1e9; this.downwind = false;
     this.hikeTime = 0; this.refSum = 0; this.refTime = 0; this.recent = []; this.lastTired = -1e9; this.tiredCount = 0;
     this.nextLoad = LOAD_REMINDER_MINUTES * 60;
   }
@@ -720,19 +699,7 @@ class Coach {
   problems(m, t, heel) {
     const minHike = minHikeFor(this.wind), maxHike = WIND_MODES[this.wind].maxHike, S = strictness(), p = new Set();
     this.history.push([t, m.hike]);
-    while (this.history.length && t - this.history[0][0] > ROCK_WINDOW_SECONDS) this.history.shift();
-    if (countSwings(this.history.map((x) => x[1]), ROCK_SWING_DEGREES) >= ROCK_SWINGS) p.add("rocking");
-    // Rule 42 pumping: repeated fast pulls of the sheet (not during a tack, when arms move a lot anyway)
-    this.arms.push([t, m.reachL, m.reachR]);
-    while (this.arms.length && t - this.arms[0][0] > PUMP_WINDOW_SECONDS) this.arms.shift();
-    if (t - this.lastTackT > 3 && m.hike > 10) {
-      for (const i of [1, 2]) {
-        const raw = this.arms.map((a) => a[i]).filter((v) => v != null);
-        // average over 4 readings: random jitter cancels out, a real pumping rhythm stays
-        const vals = raw.slice(3).map((_, k) => (raw[k] + raw[k + 1] + raw[k + 2] + raw[k + 3]) / 4);
-        if (vals.length >= 8 && countSwings(vals, PUMP_SWING_M) >= PUMP_SWINGS) { p.add("pumping"); break; }
-      }
-    }
+    while (this.history.length && t - this.history[0][0] > STILL_WINDOW_SECONDS) this.history.shift();
     if (this.downwind) {
       // downwind you sit in and the boat rolls (heeling it to windward is normal): no hiking or heel tips
     } else if (heel) {
@@ -766,8 +733,7 @@ class Coach {
     this.lastT = t;
     if (!m || !m.inBoat) { this.since = {}; this.history = []; this.goodSince = null; this.holdSince = null; return new Set(); }
     const p = this.problems(m, t, heel);
-    // In a tack the boat rolls and you move across on purpose (Rule 42 allows a roll tack): judge the tack
-    // instead, not your hiking, the heel or "rocking".
+    // In a tack the boat rolls and you move across on purpose: judge the tack instead, not your hiking or the heel.
     if (t - this.lastTackT < TACK_QUIET_SECONDS) { p.clear(); this.history = []; }
     this.timeInBoat += dt; if (!p.size) this.timeGood += dt;
     for (const k of p) this.problemTime[k] = (this.problemTime[k] || 0) + dt;
@@ -787,7 +753,7 @@ class Coach {
     if (voice.busy()) return p;
     for (const tip of PRIORITY) {
       if (!p.has(tip)) continue;
-      const wait = (tip === "rocking" ? 0 : tip === "head" ? HEAD_DOWN_SECONDS : tip === "light_heel" ? 5 : BAD_FORM_SECONDS) *
+      const wait = (tip === "head" ? HEAD_DOWN_SECONDS : tip === "light_heel" ? 5 : BAD_FORM_SECONDS) *
         strictness().wait * talk().wait;
       if (t - this.since[tip] >= wait && t - (this.lastSaid[tip] ?? -1e9) >= talk().gap) {
         this.say(this.tipText(tip, m), "tip", { key: tip }); this.lastSaid[tip] = t; this.counts[tip]++; this.goodSince = null; return p;
@@ -1354,6 +1320,7 @@ $("startBtn").addEventListener("click", async () => {
   tacks = new TackTracker(); $("clock").textContent = "0:00";
   lastAutosave = 0; holdEnd();
   sessionId = Date.now(); sessionEvents = []; hiddenAt = null; pauses = { n: 0, secs: 0 };
+  dataStart($("video"));
   startTime = performance.now();
   running = true;
   startRecording(sessionId);
@@ -1418,6 +1385,7 @@ function detectStep(video, now) {
   debug.aiView = used;
   try { res = landmarker.detectForVideo(input, now); } catch (e) { debug.errors.push(String(e)); }
   const lm = toFull(res?.landmarks?.[0] || null, used, video), w3 = res?.worldLandmarks?.[0] || null;
+  dataFrame(t, lm, w3);
   updateTracking(lm, video, now);
   debug.crop = crop && { zoom: +(video.videoWidth / crop.w).toFixed(2), x0: Math.round(crop.x0), y0: Math.round(crop.y0), searching };
   {
@@ -1701,8 +1669,11 @@ const db = {
   _p: null,
   open() {
     if (!this._p) this._p = new Promise((res, rej) => {
-      const r = indexedDB.open("ilca-coach", 1);
-      r.onupgradeneeded = () => { r.result.createObjectStore("sessions", { keyPath: "id" }); r.result.createObjectStore("chunks"); };
+      const r = indexedDB.open("ilca-coach", 2);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        for (const [name, opts] of [["sessions", { keyPath: "id" }], ["chunks"], ["data"]]) if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, opts);
+      };
       r.onsuccess = () => res(r.result);
       r.onerror = () => rej(r.error);
     });
@@ -1722,10 +1693,15 @@ const db = {
   del(name, key) { return this.run(name, "readwrite", (st) => st.delete(key)); },
   keys(name, range) { return this.run(name, "readonly", (st) => st.getAllKeys(range)); },
 };
-const KEEP_VIDEOS = 6, KEEP_SESSIONS = 30;
+const KEEP_VIDEOS = 6, KEEP_SESSIONS = 30, KEEP_DATA = 10;
+const sidRange = (id) => IDBKeyRange.bound([id, 0], [id, Infinity]);
 async function pruneSessions() {
   const all = (await db.all("sessions")).sort((a, b) => b.id - a.id);
   for (const [i, s] of all.entries()) {
+    if (i >= KEEP_DATA && s.dataHeader) {
+      await db.del("data", sidRange(s.id));
+      s.dataHeader = null; await db.put("sessions", s);
+    }
     if (i >= KEEP_VIDEOS && s.hasVideo) {
       await db.del("chunks", IDBKeyRange.bound([s.id, 0], [s.id, Infinity]));
       s.hasVideo = false; await db.put("sessions", s);
@@ -1733,6 +1709,67 @@ async function pruneSessions() {
     if (i >= KEEP_SESSIONS) await db.del("sessions", s.id);
   }
 }
+// =====================================================================
+//  Sailing data: what the AI saw at every check (your 33 body points, in the picture and in 3D) and the
+//  phone's motion sensors. Kept on this phone for the last 10 sessions. "Save data" on the results screen
+//  shares it as a file, to test and tune the AI on real sailing (sim/replay.js plays it back through the app).
+// =====================================================================
+const sailData = { sid: 0, frames: [], motion: [], pieces: 0, header: null };
+const DATA_FIELDS = {
+  frames: "one per AI check: [t (ms)] when nobody was found, or [t, then the 33 MediaPipe pose points in the picture: " +
+    "x, y (1/10000 of the width and height), visibility (%), then the same 33 points in 3D: x, y, z (mm from the middle of the hips, y down)]",
+  motion: "[t (ms), acceleration including gravity x, y, z (cm/s2), rotation rate alpha, beta, gamma (0.1 deg/s), screen angle (deg)]",
+};
+function dataStart(video) {
+  Object.assign(sailData, { sid: sessionId, frames: [], motion: [], pieces: 0, header: {
+    format: "ilca-coach-data", version: 1, date: new Date(sessionId).toISOString(),
+    settings: { filming, camera, wind: windChoice, talk: pref.talk, strict: pref.strict, detect: pref.detect, checks: { ...pref.checks } },
+    video: { width: video.videoWidth, height: video.videoHeight }, model: debug.model || "", device: navigator.userAgent,
+  } });
+}
+const q = (v, k) => Math.round((v || 0) * k);
+function dataFrame(t, lm, w3) {
+  if (sailData.sid !== sessionId) return;
+  const row = [Math.round(t * 1000)];
+  if (lm && w3) {
+    for (const p of lm) row.push(q(p.x, 10000), q(p.y, 10000), q(vis(p), 100));
+    for (const p of w3) row.push(q(p.x, 1000), q(p.y, 1000), q(p.z, 1000));
+  }
+  sailData.frames.push(row);
+}
+function dataMotion(a, r) {
+  if (!running || sailData.sid !== sessionId) return;
+  const ang = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  sailData.motion.push([Math.round(sessionT() * 1000), q(a.x, 100), q(a.y, 100), q(a.z, 100),
+    q(r && r.alpha, 10), q(r && r.beta, 10), q(r && r.gamma, 10), ang]);
+}
+// every 15 seconds (and at Stop) the new data goes into the phone's storage, so nothing is lost if the app closes
+async function dataFlush() {
+  const d = sailData;
+  if (!d.sid || (!d.frames.length && !d.motion.length)) return;
+  const piece = { f: d.frames.map((r) => JSON.stringify(r)).join(","), m: d.motion.map((r) => JSON.stringify(r)).join(",") };
+  d.frames = []; d.motion = [];
+  try { await db.put("data", piece, [d.sid, d.pieces++]); } catch (e) { debug.errors.push("data: " + e); }
+}
+// one file: the settings, what the coach said, then every AI check and sensor reading (gzip-compressed when the phone can)
+async function dataFile(s, gzip = true) {
+  const keys = (await db.keys("data", sidRange(s.id))).sort((a, b) => a[1] - b[1]);
+  if (!keys.length) return null;
+  const pieces = [];
+  for (const k of keys) pieces.push(await db.get("data", k));
+  const head = JSON.stringify({ ...(s.dataHeader || { format: "ilca-coach-data", version: 1 }), fields: DATA_FIELDS,
+    results: { score: s.score, lines: s.lines, events: s.events, tacks: s.tacks } });
+  const list = (key) => pieces.map((p) => p[key]).filter(Boolean).flatMap((x, i) => (i ? [",", x] : [x]));
+  let blob = new Blob([head.slice(0, -1), ',"frames":[', ...list("f"), '],"motion":[', ...list("m"), "]}"], { type: "application/json" });
+  let ext = "json";
+  if (gzip && window.CompressionStream) {
+    try { blob = await new Response(blob.stream().pipeThrough(new CompressionStream("gzip"))).blob(); ext = "json.gz"; } catch {}
+  }
+  const d = new Date(s.id), two = (n) => String(n).padStart(2, "0");
+  const name = `ilca-data-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}.${ext}`;
+  return new File([blob], name, { type: ext === "json" ? "application/json" : "application/gzip" });
+}
+
 async function listPast() {
   let all = [];
   try { all = (await db.all("sessions")).sort((a, b) => b.id - a.id).slice(0, 8); } catch {}
@@ -1864,6 +1901,7 @@ function buildSession() {
     samples: samples.slice(), events: sessionEvents.slice(), tacks: tacks ? tacks.tacks.slice() : [],
     problemTime: { ...coach.problemTime }, timeInBoat: coach.timeInBoat, recStartT: recording ? rec.startT : 0,
     hasVideo: false, chunks: 0, mime: recording ? rec.mime : "", hikeDelta: strictness().hike,
+    dataHeader: sailData.sid === sessionId ? sailData.header : null,
     // the key numbers for the results screen
     summary: { minutes: +(coach.timeInBoat / 60).toFixed(1), hold: Math.round(coach.longestHold), tacks: tt.length,
       avgTack: avgTack == null ? null : +avgTack.toFixed(1), wind: coach.wind, pauses: { ...pauses } },
@@ -1878,6 +1916,7 @@ let lastAutosave = 0;
 async function autosave() {
   if (!running || !coach) return;
   lastAutosave = sessionT();
+  dataFlush();
   const recording = rec.sid === sessionId && rec.n > 0;
   if (coach.timeInBoat < 5 && !recording) return;               // nothing worth keeping yet
   const s = { ...buildSession(), unfinished: true, hasVideo: recording, chunks: recording ? rec.n : 0 };
@@ -1901,12 +1940,15 @@ async function recoverSessions() {
   const ids = new Set(all.map((s) => s.id));
   const orphans = new Set((await db.keys("chunks")).map((k) => k[0]).filter((id) => !ids.has(id) && id < pageOpened));
   for (const id of orphans) await db.del("chunks", IDBKeyRange.bound([id, 0], [id, Infinity]));
+  const dataOrphans = new Set((await db.keys("data")).map((k) => k[0]).filter((id) => !ids.has(id) && id < pageOpened));
+  for (const id of dataOrphans) await db.del("data", sidRange(id));
   debug.recovered = all.filter((x) => x.recovered).length;
 }
 
 async function stopSession() {
   if (!running) return;
   running = false; updateSleep(0);
+  const dataSaved = dataFlush();
   try { speechSynthesis.cancel(); } catch {}
   const videoReady = stopRecording();
   stream?.getTracks().forEach((tr) => tr.stop());
@@ -1921,8 +1963,12 @@ async function stopSession() {
   if (blob) { session.hasVideo = true; session.chunks = rec.n; session.mime = blob.type; }
   if (replay.session === session) showVideo(blob, blob ? "" : (rec.failed || (rec.sid === sessionId ? "The video couldn't be saved on this phone." : "Recording was off for this session.")));
   try {
+    await dataSaved;
     if (blob || coach.timeInBoat >= 5) { await db.put("sessions", session); await pruneSessions(); }
-    else await db.del("sessions", session.id);                  // too short to keep (a 15-second save may have stored it)
+    else {                                                      // too short to keep
+      await db.del("sessions", session.id); await db.del("data", sidRange(session.id));
+      if (replay.session === session) $("dataBtn").hidden = true;
+    }
   } catch (e) { debug.errors.push("save session: " + e); }
   listPast();
 }
@@ -1931,12 +1977,14 @@ async function stopSession() {
 //  Review screen: your video small on the side; below it, what to improve at that moment
 // =====================================================================
 const replay = { session: null, url: null, blob: null, file: null, moments: [] };
+let dataReady = null;     // the data file, made and waiting for a second tap to share it
 const EVENT_KINDS = new Set(["tip", "tack", "praise"]);
 const pauseLength = (secs) => (secs < 90 ? `${Math.round(secs)} s` : `${Math.round(secs / 60)} min`);
 function showSummary(s) {
   replay.session = s;
   samples = s.samples || [];
   $("rScore").textContent = s.score + "%";
+  $("dataBtn").hidden = !s.dataHeader; $("dataBtn").textContent = "Save data"; dataReady = null;
   // the key numbers in one line
   const ks = (s.tacks || []).filter((k) => !k.gybe), gy = (s.tacks || []).filter((k) => k.gybe);
   $("rFacts").textContent = [
@@ -2128,11 +2176,36 @@ $("copyBtn").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(text); $("copyStatus").textContent = "Copied. Paste it to Claude to talk it through."; }
   catch { $("copyStatus").textContent = "Couldn't copy on this phone."; }
 });
+// Save data: share the file (Files, AirDrop, Mail...) or download it. Getting it ready can take a moment,
+// and iPhones only open the share sheet straight after a tap: if it was too slow, a second tap shares it.
+$("dataBtn").addEventListener("click", async () => {
+  const s = replay.session, st = $("copyStatus"); if (!s) return;
+  try {
+    let file = dataReady;
+    if (!file) {
+      st.textContent = "Getting the data ready...";
+      file = await dataFile(s);
+      if (!file) { st.textContent = "No data was saved for this session."; return; }
+    }
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: "ILCA Coach data" }); st.textContent = ""; dataReady = null; $("dataBtn").textContent = "Save data"; }
+      catch (e) {
+        if (e && e.name === "NotAllowedError") { dataReady = file; $("dataBtn").textContent = "Share the data file"; st.textContent = `Ready (${(file.size / 1e6).toFixed(1)} MB). Tap again to share it.`; }
+        else if (!e || e.name !== "AbortError") throw e;
+        else st.textContent = "";
+      }
+    } else {
+      const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      st.textContent = `Saved ${file.name} (${(file.size / 1e6).toFixed(1)} MB).`;
+    }
+  } catch (e) { debug.errors.push("data file: " + e); st.textContent = "Couldn't save the data on this phone."; }
+});
 $("againBtn").addEventListener("click", () => { $("replay").pause(); $("copyStatus").textContent = ""; $("summary").hidden = true; $("setup").hidden = false; window.scrollTo(0, 0); });
 
 // for testing
 Object.assign(debug, { houghMast, measure, TackTracker, tackMessage, tackLine, Coach, boat, rec, db, drawStats, statsRows,
-  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing, voice });
+  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing, voice, dataFile, sailData });
 Object.defineProperty(debug, "searching", { get: () => searching, set: (v) => { searching = v; } });
 Object.defineProperty(debug, "view", { get: () => crop });
 Object.defineProperty(debug, "startTime", { get: () => startTime });
