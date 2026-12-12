@@ -20,7 +20,8 @@ const lastT = Math.max(0, ...data.frames.map((f) => f[0]), ...data.motion.map((m
 const from = opt.from || 0, to = Math.min(opt.to || Infinity, lastT);
 const start = Math.max(0, from - 30);           // 30 s of warm-up before --from, so the app has the same history as on the phone
 const inside = (t) => t >= start * 1000 && t <= to * 1000;
-const play = { from: start, frames: data.frames.filter((f) => inside(f[0])), motion: data.motion.filter((m) => inside(m[0])) };
+const play = { from: start, frames: data.frames.filter((f) => inside(f[0])), motion: data.motion.filter((m) => inside(m[0])),
+  gps: (data.gps || []).filter((g) => inside(g[0]) && g[1] != null) };
 const S = data.settings || {};
 
 // a plain camera picture of the same size as the phone's (the body points are kept as fractions of it)
@@ -85,9 +86,18 @@ if (!fs.existsSync(y4m)) {
         rotationRate: { alpha: m[4] / 10, beta: m[5] / 10, gamma: m[6] / 10 }, interval: 16,
       }));
     };
+    // the GPS: the recorded speed and course at their times (no positions were saved)
+    const watchers = new Map(); let wid = 0, gi = 0;
+    if (navigator.geolocation) {
+      navigator.geolocation.watchPosition = (ok) => { watchers.set(++wid, ok); return wid; };
+      navigator.geolocation.clearWatch = (id) => watchers.delete(id);
+    }
+    const fix = (g) => ({ timestamp: Date.now(), coords: { latitude: 0, longitude: 0, accuracy: g[3], altitude: null, altitudeAccuracy: null, speed: g[1] / 100, heading: g[2] == null ? null : g[2] / 10 } });
     setInterval(() => {
-      if (!P.ready || !P.motion.length) return;
+      if (!P.ready) return;
       const t = nowMs();
+      if (t >= 0) while (P.gps && gi < P.gps.length && P.gps[gi][0] <= t) { const g = P.gps[gi++]; for (const ok of watchers.values()) ok(fix(g)); }
+      if (!P.motion.length) return;
       if (t < 0) { fire(P.motion[0]); return; }
       while (mi < P.motion.length && P.motion[mi][0] <= t) fire(P.motion[mi++]);
     }, 8);

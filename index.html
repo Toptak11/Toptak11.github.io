@@ -469,7 +469,7 @@ const voice = {
 // =====================================================================
 //  Which way is down? (the phone's motion sensor, so a tilted phone doesn't fool the angles)
 // =====================================================================
-const motion = { down: { x: 0, y: 1 }, g: null, ok: false };
+const motion = { down: { x: 0, y: 1 }, down3: { x: 0, y: 1, z: 0 }, g: null, ok: false };
 // On the boat, the phone turns and rolls with the boat: its gyroscope gives the boat's heading (so it can
 // see every tack) and its tilt gives the boat's heel. Both are kept for the last 30 seconds.
 const boat = { g3: null, heading: 0, lastT: null, turns: [], rolls: [], gyro: false };
@@ -504,19 +504,26 @@ function onMotion(e) {
   if (!a || a.x == null) return;
   trackBoatMotion(a, e.rotationRate);
   dataMotion(a, e.rotationRate);
-  motion.g = motion.g ? { x: motion.g.x * 0.85 + a.x * 0.15, y: motion.g.y * 0.85 + a.y * 0.15 } : { x: a.x, y: a.y };
-  const n = Math.hypot(motion.g.x, motion.g.y);
-  if (n < 5) { motion.ok = false; motion.down = { x: 0, y: 1 }; return; }   // phone pointing up or down
+  const az = a.z == null ? 0 : a.z;
+  motion.g = motion.g ? { x: motion.g.x * 0.85 + a.x * 0.15, y: motion.g.y * 0.85 + a.y * 0.15, z: motion.g.z * 0.85 + az * 0.15 } : { x: a.x, y: a.y, z: az };
+  const notOk = () => { motion.ok = false; motion.down = { x: 0, y: 1 }; motion.down3 = { x: 0, y: 1, z: 0 }; };
+  // the phone's axes -> the picture's (x right, y down, z away from the camera). The selfie camera looks out
+  // of the screen, so its picture's left-right and depth are the other way round from the phone's.
+  const f = camera === "user" ? -1 : 1;
   const ang = rad((screen.orientation && screen.orientation.angle) || window.orientation || 0);
   const sx = motion.g.x * Math.cos(ang) + motion.g.y * Math.sin(ang);
   const sy = -motion.g.x * Math.sin(ang) + motion.g.y * Math.cos(ang);
-  let d = { x: sx / n, y: -sy / n };                    // picture coordinates: x right, y down
-  if (d.y < 0) d = { x: -d.x, y: -d.y };               // iPhones report the opposite sign: pick the one pointing down
+  let d = { x: f * sx, y: -sy, z: -f * motion.g.z };
+  const n = Math.hypot(d.x, d.y), n3 = len(d);
+  if (n < 3 || n3 < 5) return notOk();                 // phone pointing (almost) straight up or down
+  if (d.y < 0) d = scale(d, -1);                       // iPhones report the opposite sign: pick the one pointing down
   // held by a coach the phone should be roughly level; fixed on a boat it rolls as far as the boat does
-  if (Math.abs(deg(Math.atan2(d.x, d.y))) > (filming === "boat" ? 75 : 40)) { motion.ok = false; motion.down = { x: 0, y: 1 }; return; }
-  motion.down = d; motion.ok = true;
+  if (Math.abs(deg(Math.atan2(d.x, d.y))) > (filming === "boat" ? 75 : 40)) return notOk();
+  motion.down = { x: d.x / n, y: d.y / n };            // down in the picture (for lines in the picture)
+  motion.down3 = scale(d, 1 / n3);                     // down in 3D (for your body and the boat), even with the phone tilted down
+  motion.ok = true;
   if (running && filming === "boat") {
-    boat.rolls.push([sessionT(), phoneRoll()]);
+    boat.rolls.push([sessionT(), boatRoll()]);
     while (boat.rolls.length && boat.rolls[boat.rolls.length - 1][0] - boat.rolls[0][0] > 30) boat.rolls.shift();
   }
 }
@@ -534,6 +541,88 @@ async function startMotion() {
 }
 // how far the true "up" leans right in the picture (phone not held level)
 const phoneRoll = () => deg(Math.atan2(-motion.down.x, motion.down.y));
+// the phone's tilt sideways (on the boat: the boat's heel). Unlike the tilt in the picture, a phone pointing
+// down at you (on the mast) doesn't make it bigger.
+const boatRoll = () => deg(Math.atan2(-motion.down3.x, Math.hypot(motion.down3.y, motion.down3.z)));
+
+// =====================================================================
+//  Boat speed from the phone's GPS (phone on your own boat): how fast you sail, and what each tack costs:
+//  how much speed you lost and how long it took to get back to speed. No position is kept.
+// =====================================================================
+const KN = 1.943844;                  // m/s -> knots
+const BACK_TO_SPEED = 0.9;            // back to speed = 90% of the speed before the tack
+const SLOW_BUILD_SECONDS = 10;        // longer than this to get back to speed after a tack: say so (light wind: 15)
+const TACK_SPEED_WAIT = 20;           // not back to speed this long after the tack: just "slow"
+const gps = { watch: null, fixes: [], prev: null, last: -1e9, top: 0, sum: { up: [0, 0], down: [0, 0] }, sumT: null };
+const median = (xs) => { if (!xs.length) return null; const v = [...xs].sort((a, b) => a - b); return v[v.length >> 1]; };
+function startGps() {
+  stopGps();
+  Object.assign(gps, { fixes: [], prev: null, last: -1e9, top: 0, sum: { up: [0, 0], down: [0, 0] }, sumT: null });
+  if (filming !== "boat" || !navigator.geolocation) return;      // a coach's phone: its speed isn't yours
+  try {
+    gps.watch = navigator.geolocation.watchPosition(onFix, (e) => { debug.gpsError = e && (e.code === 1 ? "denied" : e.message); },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+  } catch (e) { debug.gpsError = String(e); }
+}
+function stopGps() { if (gps.watch != null) try { navigator.geolocation.clearWatch(gps.watch); } catch {} gps.watch = null; }
+function onFix(pos) {
+  if (!running) return;
+  const c = pos.coords, t = sessionT();
+  let v = c.speed != null && c.speed >= 0 ? c.speed : null;      // the GPS's own speed (the most accurate)
+  if (v == null && gps.prev && t - gps.prev.t > 0.5 && t - gps.prev.t < 10) {   // else: how far you moved
+    const dy = (c.latitude - gps.prev.lat) * 111320, dx = (c.longitude - gps.prev.lon) * 111320 * Math.cos(rad(c.latitude));
+    v = Math.hypot(dx, dy) / (t - gps.prev.t);
+  }
+  gps.prev = { t, lat: c.latitude, lon: c.longitude };
+  dataGps(t, v, c.heading, c.accuracy);
+  if (v == null || !(c.accuracy <= 30) || v * KN > 25) return;   // a bad fix (an ILCA doesn't do 25 knots)
+  gps.fixes.push([t, v * KN]); gps.last = t;
+  while (gps.fixes.length && t - gps.fixes[0][0] > 120) gps.fixes.shift();
+  const now = speedNow(t);
+  if (now != null) {
+    gps.top = Math.max(gps.top, now);
+    const dt = gps.sumT == null ? 0 : Math.min(t - gps.sumT, 3); gps.sumT = t;
+    // average speed, upwind and downwind (not just after a tack, and not when stopped)
+    if (now > 0.8 && tacks && !tacks.pending && t - tacks.lastTackT > 12) { const a = gps.sum[tacks.downwind ? "down" : "up"]; a[0] += now * dt; a[1] += dt; }
+  }
+  if (tacks) for (const k of tacks.tacks) if (!k.speedDone && tackSpeed(k, t)) tackSpeedSaid(k);
+}
+// your speed now: the middle of the last 3 GPS readings (one wild reading doesn't count)
+function speedNow(t) {
+  if (t - gps.last > 4) return null;
+  return median(gps.fixes.filter(([tt]) => tt >= t - 3.5).map(([, v]) => v));
+}
+// what a tack cost: speed before, how much was lost, and seconds from the new side to back up to speed
+function tackSpeed(k, t) {
+  if (t < k.t + 3) return false;
+  const leave = k.t - k.cross, F = gps.fixes;
+  const pre = F.filter(([tt]) => tt >= leave - 10 && tt <= leave - 2).map(([, v]) => v), vB = median(pre);
+  if (pre.length < 3 || vB < 1.5) { k.speedDone = true; return false; }          // no GPS, or hardly moving
+  const target = BACK_TO_SPEED * vB, after = F.filter(([tt]) => tt >= leave - 2 && tt <= k.t + TACK_SPEED_WAIT);
+  const low = Math.min(vB, ...after.filter(([tt]) => tt <= k.t + 8).map(([, v]) => v));
+  // back to speed: the first reading on the new side at 90% of the speed before, if the next one agrees
+  // (timed where the speed crossed 90%, between that reading and the one before)
+  let back = null;
+  for (let i = 1; i + 1 < after.length; i++) {
+    const [t0, v0] = after[i - 1], [t1, v1] = after[i];
+    if (t1 < k.t || v1 < target || after[i + 1][1] < target - 0.2) continue;
+    back = v0 < target ? t0 + ((target - v0) / (v1 - v0)) * (t1 - t0) : t1;
+    break;
+  }
+  const next = tacks.tacks.some((x) => x !== k && x.t - x.cross > k.t);
+  if (back == null && t < k.t + TACK_SPEED_WAIT + 1 && !next) return false;   // still speeding up
+  Object.assign(k, { speedBefore: +vB.toFixed(2), speedLoss: +(vB - low).toFixed(2), backIn: back == null ? null : +Math.max(0, back - k.t).toFixed(1), speedDone: true });
+  return true;
+}
+// once a tack's speed is known: add it to that tack in the results, and say so if it was slow to get going
+function tackSpeedSaid(k) {
+  const ev = sessionEvents.find((e) => e.kind === "tack" && e.t === +(k.t - k.cross).toFixed(1));
+  if (ev) ev.line = tackLine(k);
+  if (k.gybe || (k.backIn != null && Math.round(k.backIn) <= SLOW_BUILD_SECONDS + (coach.wind === "light" ? 5 : 0))) return;
+  const text = k.backIn == null ? "Slow out of that tack. Bear away a little to build speed, then point."
+    : `Slow out of that tack: ${Math.round(k.backIn)} seconds to get back to speed. Bear away a little to build speed first.`;
+  if (pref.checks.tacks) coach.say(text, "tip"); else logEvent("tip", text);
+}
 
 // =====================================================================
 //  Measuring your body in 3D (works from the side, front or behind)
@@ -545,7 +634,7 @@ function measure(lm2d, w3d) {
   if (!lm2d || !w3d) return null;
   if (Math.min(vis(lm2d[11]) + vis(lm2d[12]), vis(lm2d[23]) + vis(lm2d[24])) < 0.9) return null;
   const W = (i) => v3(w3d[i]);
-  const up = { x: -motion.down.x, y: -motion.down.y, z: 0 };
+  const up = scale(motion.down3, -1);
   const down = scale(up, -1);
   const sh = mid(W(11), W(12)), hip = mid(W(23), W(24));
   const torso = sub(sh, hip);
@@ -994,12 +1083,15 @@ function tackMessage(k) {
 }
 // one line for the review screen
 function tackLine(k) {
-  if (k.gybe) return `Gybe ${k.cross.toFixed(1)} s` + (k.turn != null ? ` · turned ${Math.round(k.turn)}°` : "");
+  const speed = [];
+  if (k.speedLoss != null) speed.push(`lost ${k.speedLoss.toFixed(1)} kn`);
+  if (k.speedDone && k.speedBefore != null) speed.push(k.backIn != null ? `back to speed in ${Math.round(k.backIn)} s` : "slow to get back to speed");
+  if (k.gybe) return [`Gybe ${k.cross.toFixed(1)} s`, ...(k.turn != null ? [`turned ${Math.round(k.turn)}°`] : []), ...speed].join(" · ");
   const bits = [`Tack ${k.cross.toFixed(1)} s`, `${k.score}/3`];
   if (k.rollHeel != null) bits.push(`rolled ${Math.round(k.rollHeel)}°`);
   if (k.flatTime != null) bits.push(`flat in ${k.flatTime.toFixed(1)} s`);
   if (k.turn != null) bits.push(`turned ${Math.round(k.turn)}°`);
-  return bits.join(" · ");
+  return [...bits, ...speed].join(" · ");
 }
 
 // =====================================================================
@@ -1323,6 +1415,7 @@ $("startBtn").addEventListener("click", async () => {
   dataStart($("video"));
   startTime = performance.now();
   running = true;
+  startGps();                                 // boat speed (the phone asks the first time)
   startRecording(sessionId);
   $("setup").hidden = true; $("coach").hidden = false; $("summary").hidden = true;
   window.scrollTo(0, 0);
@@ -1435,7 +1528,7 @@ function detectStep(video, now) {
     if (m && m.inBoat && t - lastSample >= 0.2) {
       samples.push([t.toFixed(1), coach.wind, coach.knots == null ? "" : Math.round(coach.knots), Math.round(m.hike),
         m.knee == null ? "" : Math.round(m.knee), heelNow ? Math.round(heelNow.leeward) : "", p.size ? 0 : 1,
-        PRIORITY.find((k) => p.has(k)) || ""]);
+        PRIORITY.find((k) => p.has(k)) || "", speedNow(t) == null ? "" : +speedNow(t).toFixed(1)]);
       lastSample = t;
     }
     lastLm = lm; lastP = p; lastM = m && m.inBoat ? m : null;
@@ -1458,7 +1551,7 @@ function resetBoatLevel() {
 resetBoatLevel();
 function boatSensorHeel(side, t, steady) {
   if (!motion.ok || !side) return null;
-  const roll = phoneRoll();
+  const roll = boatRoll();
   if (t < 2.5) { zeroSum += roll; zeroN++; boatZero = zeroSum / zeroN; }
   else if (steady) {
     const c = rollCal[side]; c.sum += roll; c.n++;
@@ -1533,6 +1626,8 @@ function statsRows(t, full) {
   if (hv == null && target) rows.push(["Target", `${target}°+`, ""]);
   else rows.push(["Boat heel", hv == null ? "–" : hv === 0 ? "flat" : `${Math.abs(hv)}° ${hv > 0 ? "away" : "to you"}`,
     hv == null ? "" : HEEL_TIPS.some((k) => lastP.has(k)) ? "bad" : "good"]);
+  const v = running ? speedNow(t) : null;
+  if (v != null) rows.push(["Speed", `${v.toFixed(1)} kn`, ""]);
   if (coach && full) rows.push(["Good form", `${Math.round(coach.score())}%`, ""]);
   if (coach && full) {
     const hold = coach.holdSince == null ? 0 : t - coach.holdSince;
@@ -1714,14 +1809,15 @@ async function pruneSessions() {
 //  phone's motion sensors. Kept on this phone for the last 10 sessions. "Save data" on the results screen
 //  shares it as a file, to test and tune the AI on real sailing (sim/replay.js plays it back through the app).
 // =====================================================================
-const sailData = { sid: 0, frames: [], motion: [], pieces: 0, header: null };
+const sailData = { sid: 0, frames: [], motion: [], gps: [], pieces: 0, header: null };
 const DATA_FIELDS = {
   frames: "one per AI check: [t (ms)] when nobody was found, or [t, then the 33 MediaPipe pose points in the picture: " +
     "x, y (1/10000 of the width and height), visibility (%), then the same 33 points in 3D: x, y, z (mm from the middle of the hips, y down)]",
   motion: "[t (ms), acceleration including gravity x, y, z (cm/s2), rotation rate alpha, beta, gamma (0.1 deg/s), screen angle (deg)]",
+  gps: "[t (ms), speed (cm/s, null if unknown), course (0.1 deg, null if unknown), accuracy (m)]: no positions are saved",
 };
 function dataStart(video) {
-  Object.assign(sailData, { sid: sessionId, frames: [], motion: [], pieces: 0, header: {
+  Object.assign(sailData, { sid: sessionId, frames: [], motion: [], gps: [], pieces: 0, header: {
     format: "ilca-coach-data", version: 1, date: new Date(sessionId).toISOString(),
     settings: { filming, camera, wind: windChoice, talk: pref.talk, strict: pref.strict, detect: pref.detect, checks: { ...pref.checks } },
     video: { width: video.videoWidth, height: video.videoHeight }, model: debug.model || "", device: navigator.userAgent,
@@ -1743,12 +1839,17 @@ function dataMotion(a, r) {
   sailData.motion.push([Math.round(sessionT() * 1000), q(a.x, 100), q(a.y, 100), q(a.z, 100),
     q(r && r.alpha, 10), q(r && r.beta, 10), q(r && r.gamma, 10), ang]);
 }
+function dataGps(t, v, heading, acc) {
+  if (sailData.sid !== sessionId) return;
+  sailData.gps.push([Math.round(t * 1000), v == null ? null : Math.round(v * 100), heading == null || isNaN(heading) ? null : Math.round(heading * 10), Math.round(acc || 0)]);
+}
 // every 15 seconds (and at Stop) the new data goes into the phone's storage, so nothing is lost if the app closes
 async function dataFlush() {
   const d = sailData;
-  if (!d.sid || (!d.frames.length && !d.motion.length)) return;
-  const piece = { f: d.frames.map((r) => JSON.stringify(r)).join(","), m: d.motion.map((r) => JSON.stringify(r)).join(",") };
-  d.frames = []; d.motion = [];
+  if (!d.sid || (!d.frames.length && !d.motion.length && !d.gps.length)) return;
+  const join = (rows) => rows.map((r) => JSON.stringify(r)).join(",");
+  const piece = { f: join(d.frames), m: join(d.motion), g: join(d.gps) };
+  d.frames = []; d.motion = []; d.gps = [];
   try { await db.put("data", piece, [d.sid, d.pieces++]); } catch (e) { debug.errors.push("data: " + e); }
 }
 // one file: the settings, what the coach said, then every AI check and sensor reading (gzip-compressed when the phone can)
@@ -1760,7 +1861,7 @@ async function dataFile(s, gzip = true) {
   const head = JSON.stringify({ ...(s.dataHeader || { format: "ilca-coach-data", version: 1 }), fields: DATA_FIELDS,
     results: { score: s.score, lines: s.lines, events: s.events, tacks: s.tacks } });
   const list = (key) => pieces.map((p) => p[key]).filter(Boolean).flatMap((x, i) => (i ? [",", x] : [x]));
-  let blob = new Blob([head.slice(0, -1), ',"frames":[', ...list("f"), '],"motion":[', ...list("m"), "]}"], { type: "application/json" });
+  let blob = new Blob([head.slice(0, -1), ',"frames":[', ...list("f"), '],"motion":[', ...list("m"), '],"gps":[', ...list("g"), "]}"], { type: "application/json" });
   let ext = "json";
   if (gzip && window.CompressionStream) {
     try { blob = await new Response(blob.stream().pipeThrough(new CompressionStream("gzip"))).blob(); ext = "json.gz"; } catch {}
@@ -1860,6 +1961,13 @@ $("stopBtn").addEventListener("click", (e) => { if (e.detail === 0) stopSession(
 $("stopBtn").addEventListener("contextmenu", (e) => e.preventDefault());
 
 // Everything about the session so far: used when you press Stop, and for the save every 15 seconds
+// average speeds (needs at least 20 seconds of sailing each way) and top speed
+function speedSummary() {
+  const avg = ([d, tt]) => (tt >= 20 ? +(d / tt).toFixed(2) : null);
+  const up = avg(gps.sum.up), down = avg(gps.sum.down);
+  if (up == null && down == null) return null;
+  return { up, down, top: +gps.top.toFixed(1) };
+}
 function buildSession() {
   const lines = [
     `Date: ${new Date().toLocaleString()}`,
@@ -1881,8 +1989,16 @@ function buildSession() {
     if (flat.length) lines.push(`  Flat again after: average ${mean(flat.map((k) => k.flatTime)).toFixed(1)} s (aim under ${FLAT_FAST} s)`);
     lines.push(`  Tack score: ${(ks.reduce((sum, k) => sum + k.score, 0) / ks.length).toFixed(1)} out of 3`);
   }
+  const sp = speedSummary();
+  if (tt.length) {
+    const ks = tacks.tacks.filter((k) => !k.gybe && k.speedLoss != null), backs = ks.filter((k) => k.backIn != null);
+    if (ks.length) lines.push(`  Speed in tacks: lost ${mean(ks.map((k) => k.speedLoss)).toFixed(1)} kn on average` +
+      (backs.length ? `, back to speed in ${mean(backs.map((k) => k.backIn)).toFixed(1)} s` : "") + (backs.length < ks.length ? ` (${ks.length - backs.length} slow to get going)` : ""));
+  }
   const gybes = tacks ? tacks.tacks.filter((k) => k.gybe) : [];
   if (gybes.length) lines.push(`Gybes: ${gybes.length}, average ${mean(gybes.map((k) => k.cross)).toFixed(1)} s`);
+  if (sp) lines.push("Speed: " + [sp.up != null ? `${sp.up.toFixed(1)} kn average upwind` : "", sp.down != null ? `${sp.down.toFixed(1)} kn downwind` : "",
+    `top ${sp.top.toFixed(1)} kn`].filter(Boolean).join(", "));
   if (coach.hikeTime >= 30) {
     lines.push(`Hiking time: ${(coach.hikeTime / 60).toFixed(1)} minutes`);
     const first = coach.firstMinuteAngle(), last = coach.recentAngle();
@@ -1904,7 +2020,7 @@ function buildSession() {
     dataHeader: sailData.sid === sessionId ? sailData.header : null,
     // the key numbers for the results screen
     summary: { minutes: +(coach.timeInBoat / 60).toFixed(1), hold: Math.round(coach.longestHold), tacks: tt.length,
-      avgTack: avgTack == null ? null : +avgTack.toFixed(1), wind: coach.wind, pauses: { ...pauses } },
+      avgTack: avgTack == null ? null : +avgTack.toFixed(1), wind: coach.wind, pauses: { ...pauses }, speed: sp },
   };
 }
 
@@ -1947,7 +2063,7 @@ async function recoverSessions() {
 
 async function stopSession() {
   if (!running) return;
-  running = false; updateSleep(0);
+  running = false; updateSleep(0); stopGps();
   const dataSaved = dataFlush();
   try { speechSynthesis.cancel(); } catch {}
   const videoReady = stopRecording();
@@ -1992,6 +2108,7 @@ function showSummary(s) {
     ks.length ? `${ks.length} tack${ks.length > 1 ? "s" : ""}, ${mean(ks.map((k) => k.cross)).toFixed(1)} s on average` : "",
     gy.length ? `${gy.length} gybe${gy.length > 1 ? "s" : ""}` : "",
     s.summary && s.summary.hold ? `best hike hold ${s.summary.hold} s` : "",
+    s.summary && s.summary.speed && s.summary.speed.up != null ? `${s.summary.speed.up.toFixed(1)} kn upwind` : "",
     s.summary ? `${s.summary.wind} wind` : "",
   ].filter(Boolean).join(" · ");
   // the phone locked or the app was left during the session: say how to stop that happening
@@ -2205,7 +2322,7 @@ $("againBtn").addEventListener("click", () => { $("replay").pause(); $("copyStat
 
 // for testing
 Object.assign(debug, { houghMast, measure, TackTracker, tackMessage, tackLine, Coach, boat, rec, db, drawStats, statsRows,
-  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing, voice, dataFile, sailData });
+  autosave, recoverSessions, buildSession, stopSession, pref, updateTracking, pickAiCrop, searchTiles, minHikeFor, framingVoice, framing, voice, dataFile, sailData, gps, speedNow, boatRoll });
 Object.defineProperty(debug, "searching", { get: () => searching, set: (v) => { searching = v; } });
 Object.defineProperty(debug, "view", { get: () => crop });
 Object.defineProperty(debug, "startTime", { get: () => startTime });

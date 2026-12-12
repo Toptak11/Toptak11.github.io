@@ -7,6 +7,9 @@
 (() => {
   const SCEN = window.__SIM_SCENARIO || "upwind";
   const NOISE = window.__SIM_NOISE || 1;           // x the AI's jitter and missed frames
+  const PITCH = (window.__SIM_PITCH || 0) * Math.PI / 180;   // phone tilted down to look at the sailor (degrees)
+  const FRONT = window.__SIM_CAMERA === "user";              // the screen side (selfie camera) faces the sailor
+  const GPSMODE = window.__SIM_GPS || "on";                  // on; off; nospeed (the GPS gives only positions)
   let seed = window.__SIM_SEED || 12345;
   const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
   const gauss = () => { let u = 0; while (!u) u = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rnd()); };
@@ -15,7 +18,7 @@
   // ---- keyframes: s = where the hips are across the boat (+1 right deck edge in the picture, -1 left),
   //      h = true hiking angle (from vertical, + = leaning out), phi = boat tilt (+ = picture-right side down),
   //      head = boat heading (degrees), crouch = ducking under the boom, miss = share of frames the AI misses
-  const KF = { s: [], h: [], phi: [], head: [], crouch: [], miss: [] };
+  const KF = { s: [], h: [], phi: [], head: [], crouch: [], miss: [], v: [] };
   const key = (v, t, x) => { const k = KF[v]; if (k.length && t < k[k.length - 1][0]) k.splice(k.findIndex((e) => e[0] > t), 0, [t, x]); else k.push([t, x]); };
   function at(v, t) {
     const k = KF[v]; if (!k.length) return 0;
@@ -23,18 +26,29 @@
     for (let i = 1; i < k.length; i++) if (t <= k[i][0]) { const [t0, a] = k[i - 1], [t1, b] = k[i]; return a + (b - a) * ss((t - t0) / ((t1 - t0) || 1)); }
     return k[k.length - 1][1];
   }
+  function speed(t) {
+    let v = at("v", t);
+    for (const d of truth.drops) {
+      if (t <= d.t0) continue;
+      v *= t <= d.ta ? 1 - d.drop * ss((t - d.t0) / (d.ta - d.t0)) : 1 - d.drop * Math.exp(-(t - d.ta) / d.tau);
+    }
+    return v;
+  }
   const waves = (t) => 1.2 * Math.sin((2 * Math.PI * t) / 3.3) + 0.6 * Math.sin((2 * Math.PI * t) / 1.7 + 1);
   const phiAt = (t) => at("phi", t) + waves(t);
 
   // ---- scenario builder ----
   let T = 0, side = 1, heading = 0, seat = 1;
-  const truth = { tacks: [], gybes: [], steady: [], traps: [] };
+  const truth = { tacks: [], gybes: [], steady: [], traps: [], drops: [] };
+  // boat speed (knots): the steady speed for each stretch, times what the tacks cost (drop, then speeding up again)
+  const baseSpeed = (note = "") => (/running/.test(note) ? 6.5 : SCEN === "light" ? 3.0 : /rounding/.test(note) ? 5.5 : /not hiking/.test(note) ? 4.4 : 5.0);
   function hold(dur, { h, L, wob = 4, Lwob = 2.5, turn = 0, note } = {}) {
     const t0 = T;
     for (let t = T; t <= T + dur + 1e-9; t += 1.5) {
       const f = (t - t0) / dur;
       key("h", t, h + wob * Math.sin(t * 0.9)); key("phi", t, -side * (L + Lwob * Math.sin(t * 0.5)));
       key("s", t, side * seat); key("crouch", t, 0); key("head", t, heading + turn * ss(f)); key("miss", t, 0.03);
+      key("v", t, baseSpeed(note) + 0.15 * Math.sin(t * 0.37));
     }
     truth.steady.push({ from: t0 + 1.5, to: T + dur - 0.5, side, note });
     if (turn) truth.traps.push({ kind: "bear away", from: t0, to: T + dur });
@@ -55,7 +69,11 @@
     if (!gybe) key("phi", ta, side * roll * 0.7);                                // still tipped: the new leeward side is down
     side = -side;
     key("phi", ta + flatten, -side * L1); key("h", ta + flatten, h1);
-    (gybe ? truth.gybes : truth.tacks).push({ t: ta, start: tc, cross, roll, boost, flatten, turn });
+    // speed: a good roll tack (rolled, quick across, flat straight away) loses less and gets going faster
+    const good = !gybe && roll >= 10 && boost >= 8 && cross <= 2.5 && flatten <= 1.5;
+    const drop = gybe ? 0.15 : good ? 0.35 : 0.5, tau = gybe ? 2.5 : flatten <= 1.5 && cross <= 3 ? 3.5 : 6.5;
+    truth.drops.push({ t0: tr, ta, drop, tau });
+    (gybe ? truth.gybes : truth.tacks).push({ t: ta, start: tc, t0: tr, cross, roll, boost, flatten, turn, drop, tau });
     heading = at("head", ta); T = ta + flatten;
   }
   // light wind: move across the boat and back without tacking (must NOT count as a tack)
@@ -155,7 +173,7 @@
     let F = add(mul([sg, 0, 0], -0.85 * inb), [0, 0, -0.6]);
     F = nrm(add(F, mul(Tv, -dot(F, Tv))));
     const Lf = nrm(crs(Tv, F));                                              // your left
-    const H = [0.62 * s, 0.45 + 0.05 * cr, 2.0];
+    const H = [0.62 * s, 0.45 + 2.0 * Math.tan(PITCH) + 0.05 * cr, 2.0];
     const S = add(H, mul(Tv, 0.5)), C = add(S, mul(Tv, 0.2));
     const P = new Array(33);
     P[11] = add(S, mul(Lf, 0.19)); P[12] = add(S, mul(Lf, -0.19));
@@ -175,7 +193,9 @@
       P[kn] = add(P[hp], mul(thigh, 0.44)); P[an] = add(P[kn], mul(shin, 0.42));
       P[he] = add(P[an], [0, 0.03, 0.05]); P[ft] = add(P[an], mul(nrm(add(thigh, [0, 0, -1])), 0.15));
     }
-    return P;
+    // the boat's frame -> the phone's (tilted down by PITCH): x right, y down, z away from the phone
+    const cp = Math.cos(PITCH), sp = Math.sin(PITCH);
+    return P.map((p) => [p[0], p[1] * cp - p[2] * sp, p[1] * sp + p[2] * cp]);
   }
 
   const FX = 0.5 / Math.tan(50 * R);                                         // 100° wide camera
@@ -205,13 +225,36 @@
     const t = simT();
     const phi = (t < 0 ? 0 : phiAt(t)) + gauss() * 0.3;
     const yaw = t < 0 ? 0 : (at("head", t + 0.05) - at("head", t - 0.05)) / 0.1 + gauss() * 1.5;
+    // "down" in the picture's frame, then in the phone's own axes (x right, y up, z out of the screen; the same
+    // "down" sign as iPhones give). The selfie camera looks out of the screen, so its picture is the other way round.
+    const dc = [Math.sin(phi * R), Math.cos(phi * R) * Math.cos(PITCH), Math.cos(phi * R) * Math.sin(PITCH)];
+    const dd = FRONT ? [-dc[0], -dc[1], dc[2]] : [dc[0], -dc[1], -dc[2]];
     try {
       window.dispatchEvent(new DeviceMotionEvent("devicemotion", {
-        accelerationIncludingGravity: { x: 9.81 * Math.sin(phi * R), y: -9.81 * Math.cos(phi * R), z: 0 },
-        rotationRate: { alpha: 0, beta: yaw * Math.sin(phi * R), gamma: -yaw * Math.cos(phi * R) }, interval: 16,
+        accelerationIncludingGravity: { x: 9.81 * dd[0], y: 9.81 * dd[1], z: 9.81 * dd[2] },
+        rotationRate: { alpha: yaw * dd[2], beta: yaw * dd[0], gamma: yaw * dd[1] }, interval: 16,
       }));
     } catch {}
   }, 16);
+
+  // the GPS: a fix every second, with the speed (m/s, a little behind and noisy, like a phone's) and the course
+  if (GPSMODE !== "off" && navigator.geolocation) {
+    let lat = 24.47, lon = 54.32, lastT = null, wid = 0, perr = [0, 0];
+    const watches = new Map();
+    const fix = () => {
+      const t = Math.max(0, simT()), dt = lastT == null ? 0 : t - lastT; lastT = t;
+      const v = speed(t) / 1.943844, hd = at("head", t);
+      lat += (v * dt * Math.cos(hd * R)) / 111320; lon += (v * dt * Math.sin(hd * R)) / (111320 * Math.cos(lat * R));
+      perr = perr.map((e) => e * 0.95 + gauss() * 0.12 * NOISE);              // GPS position error drifts slowly
+      const gv = Math.max(0, speed(Math.max(0, t - 0.5)) / 1.943844 + gauss() * 0.06 * NOISE);
+      return { timestamp: Date.now(), coords: { latitude: lat + perr[0] / 111320, longitude: lon + perr[1] / (111320 * Math.cos(lat * R)),
+        accuracy: 4, altitude: null, altitudeAccuracy: null, speed: GPSMODE === "nospeed" ? null : gv,
+        heading: GPSMODE === "nospeed" ? null : (((hd + gauss() * 2 * NOISE) % 360) + 360) % 360 } };
+    };
+    navigator.geolocation.watchPosition = (ok) => { const id = ++wid; watches.set(id, setInterval(() => ok(fix()), 1000)); return id; };
+    navigator.geolocation.clearWatch = (id) => { clearInterval(watches.get(id)); watches.delete(id); };
+    navigator.geolocation.getCurrentPosition = (ok) => setTimeout(() => ok(fix()), 50);
+  }
 
   // truth for scoring: true hiking angle, and the boat's heel away from the sailor
   window.__sim = {
@@ -220,6 +263,7 @@
     heel: (t) => { const s = at("s", t); return -phiAt(t) * (s >= 0 ? 1 : -1); },
     side: (t) => Math.sign(at("s", t)),
     s: (t) => at("s", t),
+    speed,
     // deck to deck: from 12% to 88% of the way across (the same as the app measures)
     crossTime: (a, b) => { const s0 = at("s", a), s1 = at("s", b); let t12 = null, t88 = null;
       for (let t = a; t <= b; t += 0.01) { const f = (at("s", t) - s0) / (s1 - s0); if (t12 == null && f >= 0.12) t12 = t; if (t88 == null && f >= 0.88) t88 = t; }
